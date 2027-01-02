@@ -3263,8 +3263,8 @@ proc streamline_open_clean_dropdown {} {
 	set ::streamline_clean_dd_toggle_guard [clock milliseconds]
 	streamline_update_clean_button_appearance
 
-	# Right-aligned with Clean button right edge (x = 1820 - 600 = 1220)
-	place .streamline_clean_dd -in .can -x [rescale_x_skin 1220] -y [rescale_y_skin 182] -width [rescale_x_skin 600]
+	# Right-aligned with Clean button right edge (x = 1742 - 600 = 1142)
+	place .streamline_clean_dd -in .can -x [rescale_x_skin 1142] -y [rescale_y_skin 182] -width [rescale_x_skin 600]
 	raise .streamline_clean_dd
 }
 
@@ -3297,10 +3297,10 @@ proc streamline_maybe_close_clean_dropdown_outside {x y} {
 	if {[expr {[clock milliseconds] - $::streamline_clean_dd_toggle_guard}] < 250} {
 		return
 	}
-	# Ignore taps inside the Clean button (x=1500..1820, y=45..175 + tap_pad)
-	set tx1 [rescale_x_skin 1494]
+	# Ignore taps inside the Clean button (x=1418..1742, y=45..175 + tap_pad)
+	set tx1 [rescale_x_skin 1412]
 	set ty1 [rescale_y_skin 5]
-	set tx2 [rescale_x_skin 1826]
+	set tx2 [rescale_x_skin 1748]
 	set ty2 [rescale_y_skin 215]
 	if {$x >= $tx1 && $x <= $tx2 && $y >= $ty1 && $y <= $ty2} {
 		return
@@ -3486,28 +3486,28 @@ dui aspect set -theme streamline -type dbutton label_pos ".50 .50"
 dui aspect set -theme streamline -type dbutton label_fill $::profile_button_button_color
 
 if {$::streamline_separate_clean_button == 1} {
-	# 4 Brew buttons (x=116..1380) + Prev/Next arrows + Separate Clean button (x=1500..1820)
-	set brew_btn_start 116
-	set brew_btn_width 304
-	set brew_btn_gap 16
-	set next_btn_x1 1396
-	set next_btn_x2 1466
-	set indicator_x 748
+	# 4 Brew buttons (x=106..1308) + Prev/Next arrows + Separate Clean button (x=1418..1742)
+	set brew_btn_start 106
+	set brew_btn_width 290
+	set brew_btn_gap 14
+	set next_btn_x1 1322
+	set next_btn_x2 1384
+	set indicator_x 707
 } else {
-	# 5 All-Profile buttons (x=116..1730) + Prev/Next arrows (no Clean button)
-	set brew_btn_start 116
-	set brew_btn_width 310
-	set brew_btn_gap 16
-	set next_btn_x1 1746
-	set next_btn_x2 1816
-	set indicator_x 923
+	# 5 All-Profile buttons (x=106..1662) + Prev/Next arrows (no Clean button)
+	set brew_btn_start 106
+	set brew_btn_width 300
+	set brew_btn_gap 14
+	set next_btn_x1 1676
+	set next_btn_x2 1738
+	set indicator_x 884
 }
 
 # Pager arrow buttons (◀ and ▶)
 dui aspect set -theme streamline -type dbutton radius 32
-dui aspect set -theme streamline -type dbutton_label width 64
+dui aspect set -theme streamline -type dbutton_label width 56
 
-dui add dbutton $::all_pages 30 $profile_button_top 100 $profile_button_bottom \
+dui add dbutton $::all_pages 30 $profile_button_top 92 $profile_button_bottom \
 	-tags brew_page_prev_btn \
 	-labelvariable {$::streamline_brew_prev_label} \
 	-command { if {$::streamline_brew_total_pages > 1} { say [translate {Previous}] $::settings(sound_button_out); streamline_brew_page_step -1 } } \
@@ -3540,11 +3540,11 @@ add_de1_variable $::all_pages $indicator_x 197 -justify center -anchor "center" 
 
 if {$::streamline_separate_clean_button == 1} {
 	# Subtle vertical separator between Brew strip and Clean button
-	streamline_rectangle $::all_pages 1482 55 1484 165 $::box_line_color $::plus_minus_flash_off_color_disabled
+	streamline_rectangle $::all_pages 1400 55 1402 165 $::box_line_color $::plus_minus_flash_off_color_disabled
 
-	# Separate Clean Button (exact stock width 320: x = 1500..1820, y = 45..175)
+	# Separate Clean Button (x = 1418..1742, width = 324, y = 45..175)
 	dui aspect set -theme streamline -type dbutton_label width 300
-	dui add dbutton $::all_pages 1500 $profile_button_top 1820 $profile_button_bottom \
+	dui add dbutton $::all_pages 1418 $profile_button_top 1742 $profile_button_bottom \
 		-tags cleaning_profile_btn \
 		-labelvariable {$::streamline_cleaning_btn_display_label} \
 		-command { say [translate {Clean}] $::settings(sound_button_out); streamline_cleaning_profile_click } \
@@ -3576,16 +3576,22 @@ dui aspect set -theme streamline -type dbutton radius 60
 
 # font color
 dui aspect set -theme streamline -type dbutton label_fill $::settings_sleep_button_text_color
+dui aspect set -theme streamline -type dbutton_label width 166
 
+# Right-side action buttons: [Update] [DYE (if enabled)] [Settings] [Sleep]
+set ::streamline_update_btn_label [translate "Update"]
+set right_buttons_start 2536
+set right_buttons_width 176
+set right_buttons_separation 16
 
-set right_buttons_start 2530
-set right_buttons_width 200
-set right_buttons_separation 20
+set sleep_x2 $right_buttons_start
+set sleep_x1 [expr {$sleep_x2 - $right_buttons_width}]
 
-dui add dbutton $::all_pages [expr {$right_buttons_start - (2*$right_buttons_width) - (2*$right_buttons_separation)}] 66 [expr {$right_buttons_start - $right_buttons_width - $right_buttons_separation}] 155 -tags settings_btn -label [translate "Settings"]  -command { streamline_close_clean_dropdown; streamline_close_update_dialog; say [translate {settings}] $::settings(sound_button_out); show_profile_editor "" "back_from_settings" } -longpress_threshold $::streamline_longpress_threshold -longpress_cmd { streamline_close_clean_dropdown; say [translate {Updates}] $::settings(sound_button_out); streamline_open_update_dialog 1 } -tap_pad {6 50 6 50}
-dui add dbutton $::all_pages [expr {$right_buttons_start - $right_buttons_width}] 66 $right_buttons_start 155 -tags sleep_btn -label [translate "Sleep"]  -command { streamline_close_clean_dropdown; say [translate {sleep}] $::settings(sound_button_out); start_sleep } -longpress_cmd { say [translate {Exit}] $::settings(sound_button_out); streamline_app_exit_button }  -tap_pad {6 50 24 50}
-#-longpress_threshold $::streamline_longpress_threshold 
-#
+set settings_x2 [expr {$sleep_x1 - $right_buttons_separation}]
+set settings_x1 [expr {$settings_x2 - $right_buttons_width}]
+
+dui add dbutton $::all_pages $settings_x1 66 $settings_x2 155 -tags settings_btn -label [translate "Settings"] -command { streamline_close_clean_dropdown; streamline_close_update_dialog; say [translate {settings}] $::settings(sound_button_out); show_profile_editor "" "back_from_settings" } -tap_pad {6 50 6 50}
+dui add dbutton $::all_pages $sleep_x1 66 $sleep_x2 155 -tags sleep_btn -label [translate "Sleep"] -command { streamline_close_clean_dropdown; streamline_close_update_dialog; say [translate {sleep}] $::settings(sound_button_out); start_sleep } -longpress_cmd { say [translate {Exit}] $::settings(sound_button_out); streamline_app_exit_button } -tap_pad {6 50 24 50}
 
 proc streamline_app_exit_button {} {
 
@@ -3599,17 +3605,29 @@ proc streamline_app_exit_button {} {
 }
 
 ############################################################################################################################################################################################################
-# DYE support
-
-# DYE support
+# DYE support + Dedicated Update button
 
 set dyebtns ""
+set next_right_x2 [expr {$settings_x1 - $right_buttons_separation}]
 
 if { [plugins enabled DYE] } {
-	# not yet available
-	# plugins disable DYE
-	dui add dbutton $::all_pages [expr {$right_buttons_start - (3*$right_buttons_width) - (3*$right_buttons_separation)}] 66 [expr {$right_buttons_start - (2*$right_buttons_width) - (3*$right_buttons_separation)}] 155 -tags dye_btn -label [translate "DYE"]  -command { streamline_close_clean_dropdown; show_DYE_page } -longpress_cmd { streamline_close_clean_dropdown; DYE_longpress } -tap_pad {6 50 6 50} -tap_pad {6 50 6 50}
+	set dye_x2 $next_right_x2
+	set dye_x1 [expr {$dye_x2 - $right_buttons_width}]
+	dui add dbutton $::all_pages $dye_x1 66 $dye_x2 155 -tags dye_btn -label [translate "DYE"] -command { streamline_close_clean_dropdown; streamline_close_update_dialog; show_DYE_page } -longpress_cmd { streamline_close_clean_dropdown; streamline_close_update_dialog; DYE_longpress } -tap_pad {6 50 6 50}
+	set next_right_x2 [expr {$dye_x1 - $right_buttons_separation}]
 }
+
+# Dedicated Update button (replaces long-press on Settings)
+set update_x2 $next_right_x2
+set update_x1 [expr {$update_x2 - $right_buttons_width}]
+dui add dbutton $::all_pages $update_x1 66 $update_x2 155 \
+	-tags update_skin_btn \
+	-labelvariable {$::streamline_update_btn_label} \
+	-command { streamline_close_clean_dropdown; say [translate {Updates}] $::settings(sound_button_out); streamline_update_button_click } \
+	-tap_pad {6 50 6 50}
+
+# Restore default label width for subsequent buttons
+dui aspect set -theme streamline -type dbutton_label width 300
 
 proc show_DYE_page {} {
 
@@ -3639,7 +3657,7 @@ proc DYE_longpress {} {
 refresh_profile_bar 1 1
 
 ############################################################################################################################################################################################################
-# GITHUB RAW-FILE AUTO-UPDATER (Prompt or Auto-Install selectable by user; Long-press Settings to manage)
+# GITHUB RAW-FILE AUTO-UPDATER (Dedicated Update button in top bar; Prompt or Auto-Install selectable by user)
 ############################################################################################################################################################################################################
 
 # --- GitHub Update Configuration ---
@@ -3649,7 +3667,7 @@ set ::streamline_github_repo "decent-skin-Streamline_Custom"
 set ::streamline_github_branch "main"
 set ::streamline_github_version_path "version.txt"
 set ::streamline_github_skin_path "skin.tcl"
-# 1 = Check GitHub once in the background after startup; 0 = Manual check only (long-press Settings)
+# 1 = Check GitHub once in the background after startup; 0 = Manual check only (tap Update button)
 set ::streamline_update_check_on_startup 1
 set ::streamline_update_check_delay_ms 6000
 
@@ -3919,6 +3937,7 @@ proc streamline_restore_skin_backup {} {
 
 	set ::streamline_update_state "installed"
 	set ::streamline_update_status_msg [translate "Backup restored. Restart de1app to apply."]
+	streamline_refresh_update_button_badge
 	streamline_refresh_update_dialog
 	say [translate {Restored}] $::settings(sound_button_out)
 	return 1
@@ -3942,6 +3961,8 @@ proc streamline_skip_remote_version {} {
 	if {$::streamline_update_remote_version ne ""} {
 		set ::settings(streamline_skipped_skin_version) $::streamline_update_remote_version
 		save_settings
+		set ::streamline_update_state "idle"
+		streamline_refresh_update_button_badge
 		popup "[translate {Skipped}] v$::streamline_update_remote_version"
 	}
 	streamline_close_update_dialog
@@ -4000,7 +4021,8 @@ proc streamline_on_version_check_done {manual ok ncode body err_msg} {
 
 	if {!$ok} {
 		set ::streamline_update_state "error"
-		set ::streamline_update_status_msg "[translate {Update check failed:}] $err_msg"
+		set clean_url "https://raw.githubusercontent.com/${::streamline_github_owner}/${::streamline_github_repo}/${::streamline_github_branch}/[string trimleft [string trim $::streamline_github_version_path] /]"
+		set ::streamline_update_status_msg "[translate {Update check failed:}] $err_msg\n$clean_url"
 		if {$manual == 1 || $::streamline_update_dlg_open == 1} {
 			streamline_refresh_update_dialog
 		}
@@ -4024,6 +4046,7 @@ proc streamline_on_version_check_done {manual ok ncode body err_msg} {
 	if {$cmp <= 0} {
 		set ::streamline_update_state "up_to_date"
 		set ::streamline_update_status_msg "[translate {You are on the latest version}] (v$::streamline_skin_version)."
+		streamline_refresh_update_button_badge
 		if {$manual == 1 || $::streamline_update_dlg_open == 1} {
 			streamline_refresh_update_dialog
 		}
@@ -4040,6 +4063,7 @@ proc streamline_on_version_check_done {manual ok ncode body err_msg} {
 
 	set ::streamline_update_state "available"
 	set ::streamline_update_status_msg "[translate {New version available:}] v$::streamline_skin_version  →  v$remote_ver"
+	streamline_refresh_update_button_badge
 
 	# Honor user's Auto-Install selection!
 	if {[ifexists ::settings(streamline_auto_install_updates)] == 1} {
@@ -4102,6 +4126,7 @@ proc streamline_on_skin_download_done {is_auto ok ncode body err_msg} {
 	}
 
 	set ::streamline_update_state "installed"
+	streamline_refresh_update_button_badge
 	set ver_lbl [expr {$::streamline_update_remote_version ne "" ? "v$::streamline_update_remote_version" : "latest"}]
 	if {$is_auto == 1} {
 		set ::streamline_update_status_msg "[translate {Auto-installed}] ${ver_lbl}! [translate {Restart de1app to apply.}]"
@@ -4322,6 +4347,30 @@ proc streamline_refresh_update_dialog {} {
 			frame $act.vsep_$bidx -bg $::box_line_color -width 2 -bd 0 -highlightthickness 0
 			pack $act.vsep_$bidx -side left -fill y
 		}
+	}
+}
+
+proc streamline_refresh_update_button_badge {} {
+	if {$::streamline_update_state eq "available" || $::streamline_update_state eq "installed"} {
+		set ::streamline_update_btn_label "[translate {Update}] ●"
+		streamline_style_top_button "update_skin_btn" $::profile_button_background_selected_color $::profile_button_button_selected_color $::profile_button_background_selected_color
+	} else {
+		set ::streamline_update_btn_label [translate "Update"]
+		streamline_style_top_button "update_skin_btn" $::settings_sleep_button_color $::settings_sleep_button_text_color $::settings_sleep_button_outline_color
+	}
+}
+
+proc streamline_update_button_click {} {
+	if {$::streamline_update_dlg_open == 1} {
+		streamline_close_update_dialog
+		return
+	}
+	# If an update was already detected/installed, open dialog immediately without re-checking;
+	# otherwise open dialog and run a fresh manual check.
+	if {$::streamline_update_state eq "available" || $::streamline_update_state eq "installed" || $::streamline_update_busy == 1} {
+		streamline_open_update_dialog 0
+	} else {
+		streamline_open_update_dialog 1
 	}
 }
 
