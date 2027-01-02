@@ -1,0 +1,18 @@
+# Environment variables and secrets
+.env
+*.key
+
+# Dependencies and build outputs (examples)
+node_modules/
+bin/
+obj/
+dist/
+
+# OS and editor files
+Thumbs.db
+.DS_Store
+.vscode/
+
+# Folders
+Streamline/
+Streamline Dark/
