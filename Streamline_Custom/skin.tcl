@@ -1,5 +1,16 @@
 package require de1 1.0
 
+set ::streamline_skin_version "1.1.2"
+
+# Capture actual path of this skin.tcl (works cleanly even when sourced by Streamline_Custom_Dark wrapper)
+set ::streamline_self_skin_file ""
+catch {
+	set _this_skin_script [info script]
+	if {$_this_skin_script ne ""} {
+		set ::streamline_self_skin_file [file normalize $_this_skin_script]
+	}
+}
+
 # possible bug fix for long press misfiring bug
 sdltk touchtranslate 0
 
@@ -555,10 +566,13 @@ proc back_from_settings {} {
 set ::streamline_needs_final_datacard_update 0
 proc streamline_profile_title {} {
 
-	if {[info exists ::streamline_clean_dd_open] && $::streamline_clean_dd_open == 1} {
+	if {([info exists ::streamline_clean_dd_open] && $::streamline_clean_dd_open == 1) || 		([info exists ::streamline_update_dlg_open] && $::streamline_update_dlg_open == 1)} {
 		set curp [dui page current]
 		if {$curp ne "off" && $curp ne "off_zoomed"} {
 			streamline_close_clean_dropdown
+			if {[info procs streamline_close_update_dialog] ne ""} {
+				streamline_close_update_dialog
+			}
 		}
 	}
 
@@ -1627,6 +1641,9 @@ proc start_streamline_espresso {} {
 
 	if {[info procs streamline_close_clean_dropdown] ne ""} {
 		streamline_close_clean_dropdown
+	}
+	if {[info procs streamline_close_update_dialog] ne ""} {
+		streamline_close_update_dialog
 	}
 
 	set ::de1(streamline_shot_in_progress) 1
@@ -3565,7 +3582,7 @@ set right_buttons_start 2530
 set right_buttons_width 200
 set right_buttons_separation 20
 
-dui add dbutton $::all_pages [expr {$right_buttons_start - (2*$right_buttons_width) - (2*$right_buttons_separation)}] 66 [expr {$right_buttons_start - $right_buttons_width - $right_buttons_separation}] 155 -tags settings_btn -label [translate "Settings"]  -command { streamline_close_clean_dropdown; say [translate {settings}] $::settings(sound_button_out); show_profile_editor "" "back_from_settings" } -tap_pad {6 50 6 50}
+dui add dbutton $::all_pages [expr {$right_buttons_start - (2*$right_buttons_width) - (2*$right_buttons_separation)}] 66 [expr {$right_buttons_start - $right_buttons_width - $right_buttons_separation}] 155 -tags settings_btn -label [translate "Settings"]  -command { streamline_close_clean_dropdown; streamline_close_update_dialog; say [translate {settings}] $::settings(sound_button_out); show_profile_editor "" "back_from_settings" } -longpress_threshold $::streamline_longpress_threshold -longpress_cmd { streamline_close_clean_dropdown; say [translate {Updates}] $::settings(sound_button_out); streamline_open_update_dialog 1 } -tap_pad {6 50 6 50}
 dui add dbutton $::all_pages [expr {$right_buttons_start - $right_buttons_width}] 66 $right_buttons_start 155 -tags sleep_btn -label [translate "Sleep"]  -command { streamline_close_clean_dropdown; say [translate {sleep}] $::settings(sound_button_out); start_sleep } -longpress_cmd { say [translate {Exit}] $::settings(sound_button_out); streamline_app_exit_button }  -tap_pad {6 50 24 50}
 #-longpress_threshold $::streamline_longpress_threshold 
 #
@@ -3620,6 +3637,722 @@ proc DYE_longpress {} {
 #dui aspect set -theme streamline -type dbutton label_fill "3c5782"
 
 refresh_profile_bar 1 1
+
+############################################################################################################################################################################################################
+# GITHUB RAW-FILE AUTO-UPDATER (Prompt or Auto-Install selectable by user; Long-press Settings to manage)
+############################################################################################################################################################################################################
+
+# --- GitHub Update Configuration ---
+# Bump ::streamline_skin_version whenever you publish a newer skin.tcl + version.txt to GitHub
+set ::streamline_github_owner "kam89"
+set ::streamline_github_repo "decent-skin-Streamline_Custom"
+set ::streamline_github_branch "main"
+set ::streamline_github_version_path "version.txt"
+set ::streamline_github_skin_path "skin.tcl"
+# 1 = Check GitHub once in the background after startup; 0 = Manual check only (long-press Settings)
+set ::streamline_update_check_on_startup 1
+set ::streamline_update_check_delay_ms 6000
+
+# --- Persistent User Preference Initialization ---
+# 0 = Prompt before downloading & installing (default)
+# 1 = Auto-install newer updates in the background and prompt to restart
+if {![info exists ::settings(streamline_auto_install_updates)]} {
+	set ::settings(streamline_auto_install_updates) 0
+}
+if {![info exists ::settings(streamline_skipped_skin_version)]} {
+	set ::settings(streamline_skipped_skin_version) ""
+}
+
+# --- Updater Runtime State ---
+set ::streamline_update_https_ready 0
+set ::streamline_update_busy 0
+set ::streamline_update_state "idle" ;# idle | checking | up_to_date | available | downloading | installed | error | unconfigured
+set ::streamline_update_remote_version ""
+set ::streamline_update_notes ""
+set ::streamline_update_status_msg ""
+set ::streamline_update_dlg_open 0
+set ::streamline_update_is_manual 0
+
+proc streamline_get_target_skin_path {} {
+	if {[info exists ::streamline_self_skin_file] && $::streamline_self_skin_file ne ""} {
+		return $::streamline_self_skin_file
+	}
+	return [file normalize "[skin_directory]/skin.tcl"]
+}
+
+proc streamline_github_is_configured {} {
+	set o [string trim $::streamline_github_owner]
+	set r [string trim $::streamline_github_repo]
+	if {$o eq "" || $r eq "" || $o eq "YOUR_GITHUB_USERNAME" || $r eq "YOUR_REPO_NAME"} {
+		return 0
+	}
+	return 1
+}
+
+proc streamline_github_raw_url {rel_path} {
+	set clean_path [string trimleft [string trim $rel_path] "/"]
+	set ts [clock seconds]
+	return "https://raw.githubusercontent.com/${::streamline_github_owner}/${::streamline_github_repo}/${::streamline_github_branch}/${clean_path}?t=${ts}"
+}
+
+proc streamline_sni_https_socket {args} {
+	set host [lindex $args end-1]
+	if {[lsearch -exact $args "-servername"] == -1 && $host ne ""} {
+		set args [linsert $args 0 -servername $host]
+	}
+	return [::tls::socket {*}$args]
+}
+
+proc streamline_init_https {} {
+	if {$::streamline_update_https_ready == 1} {
+		return 1
+	}
+	if {[catch {package require http} err1]} {
+		set ::streamline_update_status_msg "HTTP package unavailable: $err1"
+		return 0
+	}
+	if {[catch {package require tls} err2]} {
+		set ::streamline_update_status_msg "TLS package unavailable: $err2"
+		return 0
+	}
+	catch { ::http::register https 443 ::streamline_sni_https_socket }
+	set ::streamline_update_https_ready 1
+	return 1
+}
+
+proc streamline_normalize_version {ver_str} {
+	set s [string trim $ver_str]
+	regsub -nocase {^v} $s "" s
+	return [string trim $s]
+}
+
+proc streamline_compare_versions {v1 v2} {
+	set a [streamline_normalize_version $v1]
+	set b [streamline_normalize_version $v2]
+	if {$a eq $b} { return 0 }
+	if {$a eq ""} { return -1 }
+	if {$b eq ""} { return 1 }
+
+	# Fast standard Tcl version comparison if both are valid Tcl version numbers
+	if {[catch {set cmp [package vcompare $a $b]}] == 0} {
+		return $cmp
+	}
+
+	# Fallback segment-by-segment numeric comparison
+	set pa [split $a ".-_"]
+	set pb [split $b ".-_"]
+	set max_len [expr {[llength $pa] > [llength $pb] ? [llength $pa] : [llength $pb]}]
+	for {set i 0} {$i < $max_len} {incr i} {
+		set sa [lindex $pa $i]
+		set sb [lindex $pb $i]
+		if {$sa eq ""} { set sa 0 }
+		if {$sb eq ""} { set sb 0 }
+		if {[string is integer -strict $sa] && [string is integer -strict $sb]} {
+			if {$sa < $sb} { return -1 }
+			if {$sa > $sb} { return 1 }
+		} else {
+			set c [string compare -nocase $sa $sb]
+			if {$c != 0} { return $c }
+		}
+	}
+	return 0
+}
+
+proc streamline_parse_version_txt {raw_body} {
+	set body [string map [list "\r\n" "\n" "\r" "\n"] $raw_body]
+	# Strip UTF-8 BOM if present
+	if {[string index $body 0] eq "\ufeff"} {
+		set body [string range $body 1 end]
+	}
+
+	set lines [split $body "\n"]
+	set ver ""
+	set notes_list {}
+	foreach ln $lines {
+		set t [string trim $ln]
+		if {$t eq ""} {
+			continue
+		}
+		if {$ver eq ""} {
+			set ver [streamline_normalize_version $t]
+		} else {
+			if {[llength $notes_list] < 5} {
+				lappend notes_list $t
+			}
+		}
+	}
+
+	# Basic sanity check: version should start with a digit and have no spaces/HTML tags
+	if {$ver eq "" || ![regexp {^[0-9]+(\.[0-9]+)*([A-Za-z0-9._-]*)$} $ver]} {
+		return [list "" ""]
+	}
+
+	return [list $ver [join $notes_list "\n"]]
+}
+
+proc streamline_http_get_async {url callback {timeout_ms 12000} {redirects_left 3}} {
+	if {![streamline_init_https]} {
+		uplevel #0 [list {*}$callback 0 0 "" $::streamline_update_status_msg]
+		return
+	}
+
+	set hdrs [list \
+		"User-Agent" "de1app-StreamlineCustom/$::streamline_skin_version" \
+		"Cache-Control" "no-cache" \
+	]
+
+	if {[catch {
+		::http::geturl $url \
+			-timeout $timeout_ms \
+			-headers $hdrs \
+			-command [list streamline_http_get_done $url $callback $timeout_ms $redirects_left]
+	} err]} {
+		uplevel #0 [list {*}$callback 0 0 "" $err]
+	}
+}
+
+proc streamline_http_get_done {url callback timeout_ms redirects_left token} {
+	set status ""
+	set ncode 0
+	set body ""
+	set err_msg ""
+	set meta {}
+
+	catch { set status [::http::status $token] }
+	catch { set ncode [::http::ncode $token] }
+	catch { set body [::http::data $token] }
+	catch { set err_msg [::http::error $token] }
+	catch { set meta [::http::meta $token] }
+	catch { ::http::cleanup $token }
+
+	# Follow HTTP 301/302/303/307/308 redirects if needed
+	if {$status eq "ok" && ($ncode == 301 || $ncode == 302 || $ncode == 303 || $ncode == 307 || $ncode == 308) && $redirects_left > 0} {
+		set loc ""
+		foreach {k v} $meta {
+			if {[string tolower $k] eq "location"} {
+				set loc [string trim $v]
+				break
+			}
+		}
+		if {$loc ne ""} {
+			streamline_http_get_async $loc $callback $timeout_ms [expr {$redirects_left - 1}]
+			return
+		}
+	}
+
+	if {$status eq "ok" && $ncode >= 200 && $ncode < 300} {
+		uplevel #0 [list {*}$callback 1 $ncode $body ""]
+	} else {
+		if {$err_msg eq ""} {
+			if {$status eq "timeout"} {
+				set err_msg "Request timed out"
+			} else {
+				set err_msg "HTTP $ncode ($status)"
+			}
+		}
+		uplevel #0 [list {*}$callback 0 $ncode $body $err_msg]
+	}
+}
+
+proc streamline_validate_downloaded_skin {code_data} {
+	if {[string length $code_data] < 10000} {
+		return [list 0 "Downloaded file is too small ([string length $code_data] bytes)"]
+	}
+	if {[string first "package require de1" $code_data] == -1} {
+		return [list 0 "Downloaded file does not look like a DE1 skin.tcl"]
+	}
+	if {![info complete $code_data]} {
+		return [list 0 "Downloaded skin.tcl failed Tcl syntax completeness check"]
+	}
+	return [list 1 ""]
+}
+
+proc streamline_install_skin_bytes {code_data} {
+	lassign [streamline_validate_downloaded_skin $code_data] is_valid reason
+	if {!$is_valid} {
+		return [list 0 $reason]
+	}
+
+	set target [streamline_get_target_skin_path]
+	set tmp_file "${target}.new"
+	set bak_file "${target}.bak"
+
+	if {[catch {
+		set fp [open $tmp_file w]
+		fconfigure $fp -encoding utf-8 -translation lf
+		puts -nonewline $fp $code_data
+		close $fp
+	} err]} {
+		catch { file delete -force $tmp_file }
+		return [list 0 "Could not write temp file: $err"]
+	}
+
+	if {[file exists $target]} {
+		if {[catch { file copy -force $target $bak_file } err]} {
+			catch { file delete -force $tmp_file }
+			return [list 0 "Could not create backup: $err"]
+		}
+	}
+
+	if {[catch { file rename -force $tmp_file $target } err]} {
+		catch { file delete -force $tmp_file }
+		return [list 0 "Could not replace skin.tcl: $err"]
+	}
+
+	return [list 1 $target]
+}
+
+proc streamline_restore_skin_backup {} {
+	set target [streamline_get_target_skin_path]
+	set bak_file "${target}.bak"
+	if {![file exists $bak_file]} {
+		popup [translate "No backup found"]
+		return 0
+	}
+
+	if {[catch { file copy -force $bak_file $target } err]} {
+		set ::streamline_update_state "error"
+		set ::streamline_update_status_msg "Restore failed: $err"
+		streamline_refresh_update_dialog
+		return 0
+	}
+
+	set ::streamline_update_state "installed"
+	set ::streamline_update_status_msg [translate "Backup restored. Restart de1app to apply."]
+	streamline_refresh_update_dialog
+	say [translate {Restored}] $::settings(sound_button_out)
+	return 1
+}
+
+proc streamline_toggle_auto_install_updates {} {
+	if {[ifexists ::settings(streamline_auto_install_updates)] == 1} {
+		set ::settings(streamline_auto_install_updates) 0
+		set msg_txt [translate "Auto-install: OFF (will prompt first)"]
+	} else {
+		set ::settings(streamline_auto_install_updates) 1
+		set msg_txt [translate "Auto-install: ON (downloads automatically)"]
+	}
+	save_settings
+	say [translate {Saved}] $::settings(sound_button_out)
+	streamline_refresh_update_dialog
+	popup $msg_txt
+}
+
+proc streamline_skip_remote_version {} {
+	if {$::streamline_update_remote_version ne ""} {
+		set ::settings(streamline_skipped_skin_version) $::streamline_update_remote_version
+		save_settings
+		popup "[translate {Skipped}] v$::streamline_update_remote_version"
+	}
+	streamline_close_update_dialog
+}
+
+proc streamline_restart_after_update {} {
+	streamline_close_update_dialog
+	say [translate {Restart}] $::settings(sound_button_out)
+	if {[info procs restart_app] ne ""} {
+		restart_app
+	} else {
+		app_exit
+	}
+}
+
+proc streamline_check_github_update { {manual 0} } {
+	if {$::streamline_update_busy == 1} {
+		if {$manual == 1} {
+			streamline_open_update_dialog 0
+		}
+		return
+	}
+
+	set ::streamline_update_is_manual $manual
+
+	if {![streamline_github_is_configured]} {
+		set ::streamline_update_state "unconfigured"
+		set ::streamline_update_status_msg [translate "Set your GitHub owner/repo in skin.tcl to enable updates."]
+		if {$manual == 1} {
+			streamline_open_update_dialog 0
+		}
+		return
+	}
+
+	if {$manual == 1} {
+		# Manual check clears any previously skipped version
+		if {[ifexists ::settings(streamline_skipped_skin_version)] ne ""} {
+			set ::settings(streamline_skipped_skin_version) ""
+			save_settings
+		}
+	}
+
+	set ::streamline_update_busy 1
+	set ::streamline_update_state "checking"
+	set ::streamline_update_status_msg [translate "Checking GitHub for updates..."]
+	if {$manual == 1 || $::streamline_update_dlg_open == 1} {
+		streamline_refresh_update_dialog
+	}
+
+	set ver_url [streamline_github_raw_url $::streamline_github_version_path]
+	streamline_http_get_async $ver_url [list streamline_on_version_check_done $manual] 10000
+}
+
+proc streamline_on_version_check_done {manual ok ncode body err_msg} {
+	set ::streamline_update_busy 0
+
+	if {!$ok} {
+		set ::streamline_update_state "error"
+		set ::streamline_update_status_msg "[translate {Update check failed:}] $err_msg"
+		if {$manual == 1 || $::streamline_update_dlg_open == 1} {
+			streamline_refresh_update_dialog
+		}
+		return
+	}
+
+	lassign [streamline_parse_version_txt $body] remote_ver notes
+	if {$remote_ver eq ""} {
+		set ::streamline_update_state "error"
+		set ::streamline_update_status_msg [translate "Invalid version.txt format on GitHub."]
+		if {$manual == 1 || $::streamline_update_dlg_open == 1} {
+			streamline_refresh_update_dialog
+		}
+		return
+	}
+
+	set ::streamline_update_remote_version $remote_ver
+	set ::streamline_update_notes $notes
+
+	set cmp [streamline_compare_versions $remote_ver $::streamline_skin_version]
+	if {$cmp <= 0} {
+		set ::streamline_update_state "up_to_date"
+		set ::streamline_update_status_msg "[translate {You are on the latest version}] (v$::streamline_skin_version)."
+		if {$manual == 1 || $::streamline_update_dlg_open == 1} {
+			streamline_refresh_update_dialog
+		}
+		return
+	}
+
+	# Newer version found!
+	set skipped [ifexists ::settings(streamline_skipped_skin_version)]
+	if {$manual == 0 && $skipped ne "" && [streamline_compare_versions $remote_ver $skipped] == 0} {
+		set ::streamline_update_state "available"
+		set ::streamline_update_status_msg "[translate {Update available:}] v$remote_ver ([translate {skipped}])"
+		return
+	}
+
+	set ::streamline_update_state "available"
+	set ::streamline_update_status_msg "[translate {New version available:}] v$::streamline_skin_version  →  v$remote_ver"
+
+	# Honor user's Auto-Install selection!
+	if {[ifexists ::settings(streamline_auto_install_updates)] == 1} {
+		streamline_download_and_install_update 1
+	} else {
+		# Only pop up prompt automatically when idle on home screen (or if user opened manually)
+		set curp ""
+		catch { set curp [dui page current] }
+		if {$manual == 1 || $curp eq "off" || $curp eq "off_zoomed"} {
+			streamline_open_update_dialog 0
+		}
+	}
+}
+
+proc streamline_download_and_install_update { {is_auto 0} } {
+	if {$::streamline_update_busy == 1} {
+		return
+	}
+	if {![streamline_github_is_configured]} {
+		return
+	}
+
+	set ::streamline_update_busy 1
+	set ::streamline_update_state "downloading"
+	set ver_lbl [expr {$::streamline_update_remote_version ne "" ? "v$::streamline_update_remote_version" : "latest"}]
+	set ::streamline_update_status_msg "[translate {Downloading}] ${ver_lbl} [translate {from GitHub...}]"
+	if {$::streamline_update_dlg_open == 1} {
+		streamline_refresh_update_dialog
+	}
+
+	set skin_url [streamline_github_raw_url $::streamline_github_skin_path]
+	streamline_http_get_async $skin_url [list streamline_on_skin_download_done $is_auto] 25000
+}
+
+proc streamline_on_skin_download_done {is_auto ok ncode body err_msg} {
+	set ::streamline_update_busy 0
+
+	if {!$ok} {
+		set ::streamline_update_state "error"
+		set ::streamline_update_status_msg "[translate {Download failed:}] $err_msg"
+		if {$is_auto == 1} {
+			popup [translate "Skin auto-update failed"]
+		}
+		if {$::streamline_update_dlg_open == 1 || $is_auto == 0} {
+			streamline_open_update_dialog 0
+		}
+		return
+	}
+
+	# Ensure UTF-8 decoding before syntax check & write
+	set decoded $body
+	catch { set decoded [encoding convertfrom utf-8 $body] }
+
+	lassign [streamline_install_skin_bytes $decoded] installed_ok info_or_err
+	if {!$installed_ok} {
+		set ::streamline_update_state "error"
+		set ::streamline_update_status_msg "[translate {Install aborted:}] $info_or_err"
+		streamline_open_update_dialog 0
+		return
+	}
+
+	set ::streamline_update_state "installed"
+	set ver_lbl [expr {$::streamline_update_remote_version ne "" ? "v$::streamline_update_remote_version" : "latest"}]
+	if {$is_auto == 1} {
+		set ::streamline_update_status_msg "[translate {Auto-installed}] ${ver_lbl}! [translate {Restart de1app to apply.}]"
+	} else {
+		set ::streamline_update_status_msg "[translate {Installed}] ${ver_lbl}! [translate {Restart de1app to apply.}]"
+	}
+
+	# Show restart prompt when idle (or if dialog is already open)
+	set curp ""
+	catch { set curp [dui page current] }
+	if {$::streamline_update_dlg_open == 1 || $curp eq "off" || $curp eq "off_zoomed"} {
+		streamline_open_update_dialog 0
+	} else {
+		popup "[translate {Skin updated to}] ${ver_lbl} - [translate {restart to apply}]"
+	}
+}
+
+# --- Themed Floating Update Dialog (Light & Dark Skin Compatible) ---
+
+proc streamline_build_update_dialog {} {
+	catch { destroy .streamline_update_dlg }
+
+	set border_w [rescale_x_skin 3]
+	if {$border_w < 2} { set border_w 2 }
+
+	frame .streamline_update_dlg -bg $::profile_button_background_selected_color -bd $border_w -relief flat -highlightthickness 0
+	frame .streamline_update_dlg.inner -bg $::box_color -bd 0 -highlightthickness 0
+	pack .streamline_update_dlg.inner -fill both -expand 1
+
+	set pad_x [rescale_x_skin 36]
+	set pad_y [rescale_y_skin 26]
+	set body_w [rescale_x_skin 960]
+
+	# Header
+	frame .streamline_update_dlg.inner.hdr -bg $::profile_button_background_selected_color -bd 0 -highlightthickness 0
+	pack .streamline_update_dlg.inner.hdr -fill x -side top
+
+	label .streamline_update_dlg.inner.hdr.title \
+		-text [translate "Skin Updates"] \
+		-font "Inter-HeavyBold24" \
+		-anchor w \
+		-padx $pad_x \
+		-pady [rescale_y_skin 22] \
+		-bg $::profile_button_background_selected_color \
+		-fg $::profile_button_button_selected_color
+	pack .streamline_update_dlg.inner.hdr.title -fill x -side left -expand 1
+
+	label .streamline_update_dlg.inner.hdr.ver \
+		-text "v$::streamline_skin_version" \
+		-font "Inter-Bold13" \
+		-anchor e \
+		-padx $pad_x \
+		-bg $::profile_button_background_selected_color \
+		-fg $::profile_button_button_selected_color
+	pack .streamline_update_dlg.inner.hdr.ver -side right
+
+	# Body content
+	frame .streamline_update_dlg.inner.body -bg $::box_color -bd 0 -highlightthickness 0
+	pack .streamline_update_dlg.inner.body -fill x -side top -padx $pad_x -pady $pad_y
+
+	label .streamline_update_dlg.inner.body.status \
+		-text "" \
+		-font "Inter-Bold16" \
+		-anchor w \
+		-justify left \
+		-wraplength $body_w \
+		-bg $::box_color \
+		-fg $::dataline_data_color
+	pack .streamline_update_dlg.inner.body.status -fill x -side top -pady [list 0 [rescale_y_skin 14]]
+
+	label .streamline_update_dlg.inner.body.notes \
+		-text "" \
+		-font "Inter-Regular12" \
+		-anchor w \
+		-justify left \
+		-wraplength $body_w \
+		-bg $::box_color \
+		-fg $::dataline_label_color
+	pack .streamline_update_dlg.inner.body.notes -fill x -side top -pady [list 0 [rescale_y_skin 18]]
+
+	label .streamline_update_dlg.inner.body.repo \
+		-text "" \
+		-font "Inter-Regular10" \
+		-anchor w \
+		-justify left \
+		-wraplength $body_w \
+		-bg $::box_color \
+		-fg $::dataline_label_color
+	pack .streamline_update_dlg.inner.body.repo -fill x -side top -pady [list 0 [rescale_y_skin 18]]
+
+	# User-selectable Auto-Install toggle row
+	set tog_h [rescale_y_skin 88]
+	frame .streamline_update_dlg.inner.body.autotog -bg $::profile_button_background_color -height $tog_h -bd 1 -relief solid -highlightthickness 0
+	pack propagate .streamline_update_dlg.inner.body.autotog 0
+	pack .streamline_update_dlg.inner.body.autotog -fill x -side top
+
+	button .streamline_update_dlg.inner.body.autotog.btn \
+		-text "" \
+		-font "Inter-Bold13" \
+		-anchor w \
+		-padx [rescale_x_skin 24] \
+		-bd 0 -relief flat -highlightthickness 0 \
+		-bg $::profile_button_background_color \
+		-fg $::profile_title_color \
+		-activebackground $::profile_button_background_selected_color \
+		-activeforeground $::profile_button_button_selected_color \
+		-command { streamline_toggle_auto_install_updates }
+	pack .streamline_update_dlg.inner.body.autotog.btn -fill both -expand 1
+
+	# Divider above action buttons
+	frame .streamline_update_dlg.inner.sep -bg $::box_line_color -height 2 -bd 0 -highlightthickness 0
+	pack .streamline_update_dlg.inner.sep -fill x -side top
+
+	# Action buttons bar (dynamically populated based on state)
+	set act_h [rescale_y_skin 102]
+	frame .streamline_update_dlg.inner.actions -bg $::settings_sleep_button_color -height $act_h -bd 0 -highlightthickness 0
+	pack propagate .streamline_update_dlg.inner.actions 0
+	pack .streamline_update_dlg.inner.actions -fill x -side top
+}
+
+proc streamline_refresh_update_dialog {} {
+	if {![winfo exists .streamline_update_dlg]} {
+		return
+	}
+
+	set body ".streamline_update_dlg.inner.body"
+	set act ".streamline_update_dlg.inner.actions"
+
+	# Status message & color
+	set st_fg $::dataline_data_color
+	if {$::streamline_update_state eq "installed" || $::streamline_update_state eq "up_to_date"} {
+		set st_fg $::progress_bar_green
+	} elseif {$::streamline_update_state eq "error"} {
+		set st_fg $::progress_bar_red
+	} elseif {$::streamline_update_state eq "available"} {
+		set st_fg $::profile_title_color
+	}
+
+	set st_txt $::streamline_update_status_msg
+	if {$st_txt eq ""} {
+		set st_txt "[translate {Current skin version:}] v$::streamline_skin_version"
+	}
+	$body.status configure -text $st_txt -fg $st_fg
+
+	# Optional changelog notes from version.txt
+	if {[string trim $::streamline_update_notes] ne ""} {
+		$body.notes configure -text $::streamline_update_notes
+		if {[winfo manager $body.notes] ne "pack"} {
+			pack $body.notes -fill x -side top -after $body.status -pady [list 0 [rescale_y_skin 18]]
+		}
+	} else {
+		if {[winfo manager $body.notes] eq "pack"} {
+			pack forget $body.notes
+		}
+	}
+
+	# Repo info line
+	if {[streamline_github_is_configured]} {
+		$body.repo configure -text "GitHub: ${::streamline_github_owner}/${::streamline_github_repo} (${::streamline_github_branch})"
+	} else {
+		$body.repo configure -text "GitHub: [translate {Not configured (edit ::streamline_github_owner / _repo in skin.tcl)}]"
+	}
+
+	# Auto-install toggle text
+	if {[ifexists ::settings(streamline_auto_install_updates)] == 1} {
+		$body.autotog.btn configure -text "☑  [translate {Auto-Install Updates: ON}]  ([translate {downloads & installs automatically}])"
+	} else {
+		$body.autotog.btn configure -text "☐  [translate {Auto-Install Updates: OFF}]  ([translate {prompt before downloading}])"
+	}
+
+	# Rebuild footer action buttons cleanly for current state
+	foreach ch [winfo children $act] {
+		destroy $ch
+	}
+
+	set btn_specs {}
+	if {$::streamline_update_state eq "available"} {
+		lappend btn_specs [list primary "[translate {Download & Install}]" { say [translate {Download}] $::settings(sound_button_out); streamline_download_and_install_update 0 }]
+		lappend btn_specs [list normal "[translate {Skip}] v$::streamline_update_remote_version" { say [translate {Skip}] $::settings(sound_button_out); streamline_skip_remote_version }]
+		lappend btn_specs [list normal [translate "Later"] { say [translate {Close}] $::settings(sound_button_out); streamline_close_update_dialog }]
+	} elseif {$::streamline_update_state eq "installed"} {
+		lappend btn_specs [list primary [translate "Restart / Exit App"] { streamline_restart_after_update }]
+		lappend btn_specs [list normal [translate "Later"] { say [translate {Close}] $::settings(sound_button_out); streamline_close_update_dialog }]
+	} elseif {$::streamline_update_state eq "checking" || $::streamline_update_state eq "downloading"} {
+		lappend btn_specs [list normal [translate "Hide"] { say [translate {Close}] $::settings(sound_button_out); streamline_close_update_dialog }]
+	} else {
+		lappend btn_specs [list primary [translate "Check Now"] { say [translate {Check}] $::settings(sound_button_out); streamline_check_github_update 1 }]
+		set bak_file "[streamline_get_target_skin_path].bak"
+		if {[file exists $bak_file]} {
+			lappend btn_specs [list normal [translate "Restore Backup"] { streamline_restore_skin_backup }]
+		}
+		lappend btn_specs [list normal [translate "Close"] { say [translate {Close}] $::settings(sound_button_out); streamline_close_update_dialog }]
+	}
+
+	set bidx 0
+	set btotal [llength $btn_specs]
+	foreach spec $btn_specs {
+		incr bidx
+		lassign $spec style btext bcmd
+		if {$style eq "primary"} {
+			set bbg $::profile_button_background_selected_color
+			set bfg $::profile_button_button_selected_color
+		} else {
+			set bbg $::settings_sleep_button_color
+			set bfg $::settings_sleep_button_text_color
+		}
+		button $act.b_$bidx \
+			-text $btext \
+			-font "Inter-Bold13" \
+			-bd 0 -relief flat -highlightthickness 0 \
+			-bg $bbg -fg $bfg \
+			-activebackground $::profile_button_background_selected_color \
+			-activeforeground $::profile_button_button_selected_color \
+			-command $bcmd
+		pack $act.b_$bidx -side left -fill both -expand 1
+
+		if {$bidx < $btotal} {
+			frame $act.vsep_$bidx -bg $::box_line_color -width 2 -bd 0 -highlightthickness 0
+			pack $act.vsep_$bidx -side left -fill y
+		}
+	}
+}
+
+proc streamline_open_update_dialog { {trigger_check 0} } {
+	if {![winfo exists .streamline_update_dlg]} {
+		streamline_build_update_dialog
+	}
+	set ::streamline_update_dlg_open 1
+	streamline_refresh_update_dialog
+
+	place .streamline_update_dlg -in .can -relx 0.5 -rely 0.5 -anchor center -width [rescale_x_skin 1060]
+	raise .streamline_update_dlg
+
+	if {$trigger_check == 1 && $::streamline_update_busy == 0} {
+		streamline_check_github_update 1
+	}
+}
+
+proc streamline_close_update_dialog {} {
+	if {[winfo exists .streamline_update_dlg]} {
+		catch { place forget .streamline_update_dlg }
+	}
+	set ::streamline_update_dlg_open 0
+}
+
+# Schedule non-blocking background GitHub update check after startup
+if {$::streamline_update_check_on_startup == 1 && [streamline_github_is_configured]} {
+	after $::streamline_update_check_delay_ms { streamline_check_github_update 0 }
+}
+
+############################################################################################################################################################################################################
 
 ############################################################################################################################################################################################################
 
