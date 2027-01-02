@@ -9,10 +9,15 @@ We want more favourite, so we make it to a dropdown list, and we separate the cl
 The clean button will default the "Cleaning/Forward Flush x5".
 
 ## Screenshots
+### v1.1.0
 <img src="images/Screenshot_20270102_015840_AndroWish.jpg" alt="Enhanced Streamline skin in Dark Mode" width="300">
 <img src="images/Screenshot_20270102_015851_AndroWish.jpg" alt="The favourite dropdown list" width="300">
 <img src="images/Screenshot_20270102_015902_AndroWish.jpg" alt="The enhanced settings page" width="300">
 
+### v1.1.2
+<img src="images/Screenshot_20270102_154911_AndroWish.jpg" alt="" width="300">
+<img src="images/Screenshot_20270102_154930_AndroWish.jpg" alt="" width="300">
+<img src="images/Screenshot_20270102_154248_AndroWish.jpg" alt="" width="300">
 
 
 ## How to use
