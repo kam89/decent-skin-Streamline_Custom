@@ -2397,12 +2397,17 @@ proc streamline_parse_profile_metadata {fpath} {
 	}
 
 	set is_hidden 0
+	set hidden_explicit 0
 	set raw_title ""
 	set bev_type ""
 
 	if {$ext eq ".json"} {
-		if {[regexp {"hidden"\s*:\s*"?1"?(?:\s*[,\x7d])} $content]} {
-			set is_hidden 1
+		if {[regexp -nocase {"(?:hidden|profile_hide)"\s*:\s*("?[^",\x7d\s]+"?)} $content -> hval]} {
+			set hidden_explicit 1
+			set hclean [string tolower [string trim $hval "\""]]
+			if {$hclean eq "1" || $hclean eq "true"} {
+				set is_hidden 1
+			}
 		}
 		if {[regexp {"title"\s*:\s*"((?:[^"\\]|\\.)*)"} $content -> m_title]} {
 			set raw_title [string map [list "\\\"" "\"" "\\/" "/" "\\\\" "\\"] $m_title]
@@ -2411,18 +2416,46 @@ proc streamline_parse_profile_metadata {fpath} {
 			set bev_type $m_bev
 		}
 	} else {
-		if {[regexp -line {^\s*hidden\s+[\{"']?1[\}"']?\s*$} $content]} {
-			set is_hidden 1
-		}
-		if {[regexp -line {^\s*profile_title\s+(.+?)\s*$} $content -> m_title]} {
-			set parsed_title $m_title
-			if {[catch { set parsed_title [lindex $m_title 0] }]} {
-				set parsed_title [string trim $m_title "\{\}\""]
+		# Parse legacy .tcl profile as a Tcl key-value array first (matches how de1app loads it)
+		set parsed_arr 0
+		if {[catch {array set pdata $content}] == 0} {
+			set parsed_arr 1
+			foreach hkey {profile_hide hidden} {
+				if {[info exists pdata($hkey)]} {
+					set hidden_explicit 1
+					set hval [string tolower [string trim $pdata($hkey)]]
+					if {$hval eq "1" || $hval eq "true"} {
+						set is_hidden 1
+					}
+				}
 			}
-			set raw_title $parsed_title
+			if {[info exists pdata(profile_title)]} {
+				set raw_title [string trim $pdata(profile_title)]
+			}
+			if {[info exists pdata(beverage_type)]} {
+				set bev_type [string trim $pdata(beverage_type)]
+			}
 		}
-		if {[regexp -line -nocase {^\s*beverage_type\s+[\{"']?([^\s\}"']+)[\}"']?} $content -> m_bev]} {
-			set bev_type $m_bev
+
+		# Regex fallback for non-standard .tcl formatting
+		if {!$parsed_arr} {
+			if {[regexp -nocase {(?:^|\s)(?:profile_hide|hidden)\s+([^\s]+)} $content -> hval]} {
+				set hidden_explicit 1
+				set hclean [string tolower [string trim $hval "\x7b\x7d\"'"]]
+				if {$hclean eq "1" || $hclean eq "true"} {
+					set is_hidden 1
+				}
+			}
+			if {[regexp -line {^\s*profile_title\s+(.+?)\s*$} $content -> m_title]} {
+				set parsed_title $m_title
+				if {[catch { set parsed_title [lindex $m_title 0] }]} {
+					set parsed_title [string trim $m_title "\x7b\x7d\""]
+				}
+				set raw_title $parsed_title
+			}
+			if {[regexp -line -nocase {^\s*beverage_type\s+[\x7b"']?([^\s\x7d"']+)[\x7d"']?} $content -> m_bev]} {
+				set bev_type $m_bev
+			}
 		}
 	}
 
@@ -2444,6 +2477,7 @@ proc streamline_parse_profile_metadata {fpath} {
 		display_title $display_title \
 		beverage_type $bev_type \
 		hidden $is_hidden \
+		hidden_explicit $hidden_explicit \
 	]
 }
 
@@ -2467,24 +2501,72 @@ proc streamline_scan_visible_profiles {} {
 		incr rank
 	}
 
+	# Collect unique profile roots across both profiles_v2/*.json and profiles/*.tcl
+	set roots_map [dict create]
+	foreach fpath [glob -nocomplain -directory "[homedir]/profiles_v2" *.json] {
+		dict set roots_map [file rootname [file tail $fpath]] json $fpath
+	}
+	foreach fpath [glob -nocomplain -directory "[homedir]/profiles" *.tcl] {
+		dict set roots_map [file rootname [file tail $fpath]] tcl $fpath
+	}
+
 	set brew_pinned {}
 	set brew_others {}
 	set clean_pinned {}
 	set clean_others {}
-	set seen [dict create]
 
-	set json_files [lsort -dictionary [glob -nocomplain -directory "[homedir]/profiles_v2" *.json]]
-	set tcl_files [lsort -dictionary [glob -nocomplain -directory "[homedir]/profiles" *.tcl]]
+	foreach root [lsort -dictionary [dict keys $roots_map]] {
+		set fdict [dict get $roots_map $root]
+		set has_json [dict exists $fdict json]
+		set has_tcl [dict exists $fdict tcl]
 
-	foreach fpath [concat $json_files $tcl_files] {
-		set root [file rootname [file tail $fpath]]
-		if {[dict exists $seen $root]} {
-			continue
+		set meta_json ""
+		set meta_tcl ""
+		if {$has_json} {
+			set meta_json [streamline_parse_profile_metadata [dict get $fdict json]]
 		}
-		dict set seen $root 1
+		if {$has_tcl} {
+			set meta_tcl [streamline_parse_profile_metadata [dict get $fdict tcl]]
+		}
 
-		set meta [streamline_parse_profile_metadata $fpath]
-		if {[dict get $meta hidden] == 1} {
+		# Resolve hidden status across both files (prefer newer mtime if both explicitly disagree)
+		set is_hidden 0
+		if {$has_json && $has_tcl} {
+			set hj [dict get $meta_json hidden]
+			set ej [dict get $meta_json hidden_explicit]
+			set ht [dict get $meta_tcl hidden]
+			set et [dict get $meta_tcl hidden_explicit]
+			if {$ej && $et} {
+				if {$hj == $ht} {
+					set is_hidden $hj
+				} else {
+					set mj 0
+					set mt 0
+					catch { set mj [file mtime [dict get $fdict json]] }
+					catch { set mt [file mtime [dict get $fdict tcl]] }
+					if {$mj > $mt} {
+						set is_hidden $hj
+					} elseif {$mt > $mj} {
+						set is_hidden $ht
+					} else {
+						set is_hidden [expr {$hj || $ht}]
+					}
+				}
+			} elseif {$ej} {
+				set is_hidden $hj
+			} elseif {$et} {
+				set is_hidden $ht
+			}
+			set meta $meta_json
+		} elseif {$has_json} {
+			set is_hidden [dict get $meta_json hidden]
+			set meta $meta_json
+		} else {
+			set is_hidden [dict get $meta_tcl hidden]
+			set meta $meta_tcl
+		}
+
+		if {$is_hidden == 1} {
 			continue
 		}
 
