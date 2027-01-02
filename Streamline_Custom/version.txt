@@ -1,0 +1,5 @@
+1.1.2
+- Paged rounded button strip for all visible profiles (pinned favourites first)
+- Separate Clean button with auto-dropdown for cleaning, flush, and test profiles
+- Fixed hidden/unshown preset filtering across JSON and Tcl profiles
+- Added GitHub raw-file update checker with optional auto-install toggle
