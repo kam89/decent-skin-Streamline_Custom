@@ -546,7 +546,8 @@ streamline_init_history_files
 
 
 proc back_from_settings {} {
-	refresh_favorite_profile_button_labels
+	streamline_close_clean_dropdown
+	refresh_profile_bar 1 1
 	fill_advanced_profile_steps_listbox
 }
 
@@ -554,10 +555,10 @@ proc back_from_settings {} {
 set ::streamline_needs_final_datacard_update 0
 proc streamline_profile_title {} {
 
-	if {[info exists ::streamline_dropdown_open] && $::streamline_dropdown_open == 1} {
+	if {[info exists ::streamline_clean_dd_open] && $::streamline_clean_dd_open == 1} {
 		set curp [dui page current]
 		if {$curp ne "off" && $curp ne "off_zoomed"} {
-			streamline_close_profile_dropdown
+			streamline_close_clean_dropdown
 		}
 	}
 
@@ -1624,8 +1625,8 @@ set ::streamline_current_history_profile_clock ""
 
 proc start_streamline_espresso {} {
 
-	if {[info procs streamline_close_profile_dropdown] ne ""} {
-		streamline_close_profile_dropdown
+	if {[info procs streamline_close_clean_dropdown] ne ""} {
+		streamline_close_clean_dropdown
 	}
 
 	set ::de1(streamline_shot_in_progress) 1
@@ -2090,35 +2091,53 @@ dui add dbutton "off water" 474 1516 624 1600 -command {say [translate {Preset}]
 
 
 ############################################################################################################################################################################################################
-# CUSTOM TOP BAR: SEPARATED BREW DROPDOWN + CLEAN/FLUSH/TEST BUTTON (AUTO-DROPDOWN WHEN >1 PINNED)
+# CUSTOM TOP BAR: PAGED ROUNDED STRIP FOR ALL VISIBLE PROFILES (PINNED FAVOURITES FIRST, THEN OTHERS)
+#                 + SEPARATE CLEAN BUTTON FOR CLEANING/FLUSH/TEST PROFILES
 ############################################################################################################################################################################################################
 
 # --- User Configuration ---
-# Keywords that route a pinned profile to the Clean button instead of the main Profiles dropdown
+# 1 = Keep a separate Clean button on the right for cleaning/flush/test profiles (4 brew buttons per page + Clean)
+# 0 = Put ALL visible profiles (including cleaning/flush/test) into the paged strip (5 buttons per page, no Clean button)
+set ::streamline_separate_clean_button 1
+# Keywords that route a visible profile to the separate Clean button (used when separate_clean_button == 1)
 set ::streamline_clean_keywords [list "cleaning" "flush" "test"]
-# Default fallback profile when NO cleaning/flush/test profiles are pinned
+# Default fallback profile when separate_clean_button == 1 and NO visible cleaning/flush/test profiles exist
 set ::streamline_cleaning_profile_title "Cleaning/Forward Flush x5"
 # Optional explicit filename override (without .json / .tcl). Leave "" to auto-resolve by title.
 set ::streamline_cleaning_profile_filename ""
 set ::streamline_cleaning_button_label "Cleaning\nForward Flush x5"
-# 1 = tapping Clean button a second time (when 0 or 1 clean profile is pinned) toggles back to previous espresso profile
+# 1 = tapping Clean button a second time (when 0 or 1 visible clean profile) toggles back to previous brew profile
 set ::streamline_cleaning_toggle_back 1
-# Maximum rows visible in a dropdown before scrolling activates
-set ::streamline_dropdown_max_visible_rows 8
+# Prefix shown on pinned favourite profile buttons ("★ " or "" for no icon)
+set ::streamline_pinned_prefix "★ "
+# Maximum rows visible in the Clean dropdown (when 2+ clean profiles exist) before scrolling activates
+set ::streamline_clean_dd_max_visible_rows 8
 
 # --- Internal State ---
-set ::streamline_dropdown_open 0
-set ::streamline_dropdown_mode "espresso"
-set ::streamline_dropdown_toggle_guard 0
-set ::streamline_profile_dropdown_label ""
+set ::streamline_brew_page_size [expr {$::streamline_separate_clean_button == 1 ? 4 : 5}]
+set ::streamline_brew_profiles {}
+set ::streamline_clean_profiles {}
+set ::streamline_brew_page 0
+set ::streamline_brew_total_pages 1
+set ::streamline_brew_page_indicator_text ""
+set ::streamline_brew_prev_label ""
+set ::streamline_brew_next_label ""
+
+for {set _s 1} {$_s <= 5} {incr _s} {
+	set ::streamline_brew_slot_label($_s) ""
+	set ::streamline_brew_slot_file($_s) ""
+}
+
 set ::streamline_cleaning_btn_display_label $::streamline_cleaning_button_label
 set ::streamline_settings_pin_label "+ Pin Favorite"
 set ::streamline_prev_profile_before_clean ""
 set ::streamline_resolved_cleaning_profile ""
-set ::streamline_last_espresso_slot ""
-set ::streamline_last_clean_slot ""
-set ::streamline_dropdown_scroll_top 0
-set ::streamline_dropdown_total_rows 0
+set ::streamline_last_clean_file ""
+
+set ::streamline_clean_dd_open 0
+set ::streamline_clean_dd_toggle_guard 0
+set ::streamline_clean_dd_scroll_top 0
+set ::streamline_clean_dd_total_rows 0
 
 proc streamline_style_top_button {tag bg fg outline} {
 	catch { .can itemconfigure ${tag}-btn -fill $bg }
@@ -2156,7 +2175,7 @@ proc streamline_is_clean_category {profile_filename {profile_title_val ""} {beve
 			continue
 		}
 		if {$kw_lower eq "test"} {
-			# Match "test", "tests", "testing", "test1", "flow_test" etc. without matching "lightest"/"sweetest"/"latest"
+			# Word-boundary match for "test"/"tests"/"testing" so "Lightest"/"Sweetest"/"Latest" stay in Brew
 			if {[regexp {(^|[^a-z])test(s|ing)?([^a-z]|$)} $fn_lower] || \
 				[regexp {(^|[^a-z])test(s|ing)?([^a-z]|$)} $tt_lower]} {
 				return 1
@@ -2170,130 +2189,7 @@ proc streamline_is_clean_category {profile_filename {profile_title_val ""} {beve
 	return 0
 }
 
-proc streamline_find_cleaning_profile { {force_refresh 0} } {
-	# 1. Explicit hardcoded filename override at top of this section
-	if {$::streamline_cleaning_profile_filename ne ""} {
-		if {[streamline_profile_file_exists $::streamline_cleaning_profile_filename]} {
-			set ::streamline_resolved_cleaning_profile $::streamline_cleaning_profile_filename
-			return $::streamline_cleaning_profile_filename
-		}
-	}
-
-	# 2. User-saved fallback cleaning profile (assigned via long-press on Clean button when 0 pinned)
-	set saved_clean [ifexists ::settings(streamline_cleaning_profile)]
-	if {$saved_clean ne "" && [streamline_profile_file_exists $saved_clean]} {
-		set ::streamline_resolved_cleaning_profile $saved_clean
-		return $saved_clean
-	}
-
-	# 3. Return cached match if still valid
-	if {!$force_refresh && $::streamline_resolved_cleaning_profile ne ""} {
-		if {[streamline_profile_file_exists $::streamline_resolved_cleaning_profile]} {
-			return $::streamline_resolved_cleaning_profile
-		}
-	}
-
-	# 4. Fast check of common filenames for "Cleaning/Forward Flush x5"
-	foreach guess [list \
-		"Cleaning_forward_flush_x5" \
-		"Cleaning forward flush x5" \
-		"cleaning_forward_flush_x5" \
-		"Cleaning_Forward_Flush_x5" \
-		"Cleaning - Forward Flush x5" \
-		"Forward Flush x5" \
-		"forward_flush_x5" \
-	] {
-		if {[streamline_profile_file_exists $guess]} {
-			set ::streamline_resolved_cleaning_profile $guess
-			return $guess
-		}
-	}
-
-	# 5. Scan profiles_v2/*.json and profiles/*.tcl for exact title "Cleaning/Forward Flush x5"
-	set target_title_lower [string tolower $::streamline_cleaning_profile_title]
-	set candidate_files [concat \
-		[lsort -dictionary [glob -nocomplain -directory "[homedir]/profiles_v2" *.json]] \
-		[lsort -dictionary [glob -nocomplain -directory "[homedir]/profiles" *.tcl]] \
-	]
-
-	set forward_flush_match ""
-	set first_clean_match ""
-
-	foreach fpath $candidate_files {
-		set root [file rootname [file tail $fpath]]
-		set lower_root [string tolower $root]
-
-		# Check via built-in profile_title proc
-		set ptitle ""
-		catch { set ptitle [profile_title $root] }
-		if {[string tolower $ptitle] eq $target_title_lower} {
-			set ::streamline_resolved_cleaning_profile $root
-			return $root
-		}
-
-		# Check filename patterns
-		if {$forward_flush_match eq "" && ([string match "*forward*flush*x5*" $lower_root] || [string match "*forward*flush*5*" $lower_root])} {
-			set forward_flush_match $root
-		}
-		if {$first_clean_match eq "" && [string match "*clean*" $lower_root]} {
-			set first_clean_match $root
-		}
-
-		# Inspect file content for exact JSON or Tcl title match (including JSON-escaped \/)
-		set content ""
-		catch { set content [read_file $fpath] }
-		if {$content ne ""} {
-			if {[regexp -nocase {"title"\s*:\s*"Cleaning\\?/Forward Flush x5"} $content] || \
-				[regexp -nocase {profile_title\s+[\{"']?Cleaning/Forward Flush x5[\}"']?} $content]} {
-				set ::streamline_resolved_cleaning_profile $root
-				return $root
-			}
-			if {$forward_flush_match eq "" && [regexp -nocase {Forward Flush x5} $content]} {
-				set forward_flush_match $root
-			}
-		}
-	}
-
-	if {$forward_flush_match ne ""} {
-		set ::streamline_resolved_cleaning_profile $forward_flush_match
-		return $forward_flush_match
-	}
-	if {$first_clean_match ne ""} {
-		set ::streamline_resolved_cleaning_profile $first_clean_match
-		return $first_clean_match
-	}
-
-	# 6. Final fallback: first profile whose beverage_type is cleaning
-	foreach fpath $candidate_files {
-		set content ""
-		catch { set content [read_file $fpath] }
-		if {[regexp -nocase {beverage_type"?\s*[: ]+\s*"?cleaning} $content]} {
-			set root [file rootname [file tail $fpath]]
-			set ::streamline_resolved_cleaning_profile $root
-			return $root
-		}
-	}
-
-	return ""
-}
-
-proc streamline_is_cleaning_profile_active {} {
-	set cur_file [ifexists ::settings(profile_filename)]
-	set cur_title [ifexists ::settings(profile_title)]
-	set cur_bev [ifexists ::settings(beverage_type)]
-
-	if {[streamline_is_clean_category $cur_file $cur_title $cur_bev]} {
-		return 1
-	}
-
-	set clean_file [streamline_find_cleaning_profile]
-	if {$clean_file ne "" && $cur_file eq $clean_file} {
-		return 1
-	}
-	return 0
-}
-
-# --- Dynamic Favorites Data Helpers (Partitioned into Espresso vs Clean/Flush/Test) ---
+# --- Pinned Favourites Storage Helpers (unlimited slots in ::settings(favorite_profiles)) ---
 
 proc streamline_get_pinned_slots { {profiles_dict {}} } {
 	if {$profiles_dict eq ""} {
@@ -2317,45 +2213,19 @@ proc streamline_get_pinned_slots { {profiles_dict {}} } {
 	return [lsort -integer $numeric_keys]
 }
 
-proc streamline_get_clean_pinned_slots { {profiles_dict {}} } {
+proc streamline_get_pinned_filenames { {profiles_dict {}} } {
 	if {$profiles_dict eq ""} {
 		set profiles_dict [ifexists ::settings(favorite_profiles)]
 	}
 	set out {}
 	foreach slot [streamline_get_pinned_slots $profiles_dict] {
 		set nm ""
-		set tt ""
-		catch { set nm [dict get $profiles_dict $slot name] }
-		catch { set tt [dict get $profiles_dict $slot title] }
-		if {[streamline_is_clean_category $nm $tt]} {
-			lappend out $slot
+		catch { set nm [string trim [dict get $profiles_dict $slot name]] }
+		if {$nm ne "" && [lsearch -exact $out $nm] == -1} {
+			lappend out $nm
 		}
 	}
 	return $out
-}
-
-proc streamline_get_espresso_pinned_slots { {profiles_dict {}} } {
-	if {$profiles_dict eq ""} {
-		set profiles_dict [ifexists ::settings(favorite_profiles)]
-	}
-	set out {}
-	foreach slot [streamline_get_pinned_slots $profiles_dict] {
-		set nm ""
-		set tt ""
-		catch { set nm [dict get $profiles_dict $slot name] }
-		catch { set tt [dict get $profiles_dict $slot title] }
-		if {![streamline_is_clean_category $nm $tt]} {
-			lappend out $slot
-		}
-	}
-	return $out
-}
-
-proc streamline_get_slots_for_mode {mode {profiles_dict {}}} {
-	if {$mode eq "clean"} {
-		return [streamline_get_clean_pinned_slots $profiles_dict]
-	}
-	return [streamline_get_espresso_pinned_slots $profiles_dict]
 }
 
 proc streamline_find_pinned_slot_for_profile {profile_filename {profile_title_val ""}} {
@@ -2420,136 +2290,466 @@ proc streamline_compact_favorites {profiles_dict {preferred_name ""}} {
 	return $new_dict
 }
 
-proc streamline_pin_current_profile {} {
-	set cur_file [string trim [ifexists ::settings(profile_filename)]]
-	set cur_title_raw [string trim [ifexists ::settings(profile_title)]]
-	set cur_bev [ifexists ::settings(beverage_type)]
-
-	if {$cur_file eq ""} {
+proc streamline_pin_profile {profile_filename {profile_title_raw ""}} {
+	set fn [string trim $profile_filename]
+	if {$fn eq ""} {
 		popup [translate "No profile loaded"]
-		return
+		return 0
 	}
-	if {$cur_title_raw eq ""} {
-		set cur_title_raw $cur_file
-	}
-	set cur_title_display [file tail $cur_title_raw]
 
-	set existing_slot [streamline_find_pinned_slot_for_profile $cur_file $cur_title_raw]
+	set raw_title [string trim $profile_title_raw]
+	if {$raw_title eq ""} {
+		catch { set raw_title [profile_title $fn] }
+	}
+	if {$raw_title eq ""} {
+		set raw_title $fn
+	}
+	set disp_title [file tail $raw_title]
+
+	set existing_slot [streamline_find_pinned_slot_for_profile $fn $raw_title]
 	if {$existing_slot ne ""} {
 		say [translate {Saved}] $::settings(sound_button_out)
 		popup "[translate {Already pinned}]"
-		return
+		return 0
 	}
 
-	set profiles [streamline_compact_favorites [ifexists ::settings(favorite_profiles)] $cur_file]
+	set profiles [streamline_compact_favorites [ifexists ::settings(favorite_profiles)] $fn]
 	set slots [streamline_get_pinned_slots $profiles]
 	set new_slot [expr {[llength $slots] + 1}]
 
-	# Store full raw title so prefixes like "Cleaning/..." are preserved for category matching
-	dict set profiles $new_slot name $cur_file
-	dict set profiles $new_slot title $cur_title_raw
+	dict set profiles $new_slot name $fn
+	dict set profiles $new_slot title $raw_title
 	dict set profiles selected number $new_slot
 
 	set ::settings(favorite_profiles) $profiles
 	set ::settings(streamline_favorites_initialized) 1
 	save_settings
 
-	set is_clean [streamline_is_clean_category $cur_file $cur_title_raw $cur_bev]
-	if {$is_clean} {
-		set ::streamline_last_clean_slot $new_slot
-		set cat_slots [streamline_get_clean_pinned_slots $profiles]
-		set cat_count [llength $cat_slots]
-		set toast_msg "[translate {Pinned to Clean}] (#$cat_count): $cur_title_display"
-	} else {
-		set ::streamline_last_espresso_slot $new_slot
-		set cat_slots [streamline_get_espresso_pinned_slots $profiles]
-		set cat_count [llength $cat_slots]
-		set toast_msg "[translate {Pinned}] (#$cat_count): $cur_title_display"
-	}
-
-	# Scroll down if currently viewing the matching dropdown and it exceeds viewport
-	set max_vis $::streamline_dropdown_max_visible_rows
-	if {$::streamline_dropdown_open == 1} {
-		set visible_cat [streamline_get_slots_for_mode $::streamline_dropdown_mode $profiles]
-		if {[llength $visible_cat] > $max_vis} {
-			set ::streamline_dropdown_scroll_top [expr {[llength $visible_cat] - $max_vis}]
-		}
-	}
-
 	say [translate {Saved}] $::settings(sound_button_out)
-	refresh_favorite_profile_button_labels
-	popup $toast_msg
+	refresh_profile_bar 1 1
+	popup "[translate {Pinned:}] $disp_title"
+	return 1
 }
 
-proc streamline_unpin_slot {slot} {
+proc streamline_unpin_profile {profile_filename {profile_title_raw ""}} {
+	set fn [string trim $profile_filename]
+	set slot [streamline_find_pinned_slot_for_profile $fn $profile_title_raw]
+	if {$slot eq ""} {
+		popup [translate "Not pinned"]
+		return 0
+	}
+
 	set profiles [ifexists ::settings(favorite_profiles)]
 	set removed_title ""
 	catch { set removed_title [file tail [dict get $profiles $slot title]] }
+	if {$removed_title eq ""} {
+		set removed_title [file tail $profile_title_raw]
+	}
 
 	if {[dict exists $profiles $slot]} {
 		dict unset profiles $slot
 	}
 
-	set cur_file [ifexists ::settings(profile_filename)]
-	set compacted [streamline_compact_favorites $profiles $cur_file]
-
+	set compacted [streamline_compact_favorites $profiles [ifexists ::settings(profile_filename)]]
 	set ::settings(favorite_profiles) $compacted
 	set ::settings(streamline_favorites_initialized) 1
 	save_settings
 
-	# If Clean dropdown is open and we are now down to <= 1 clean profile, close the dropdown
-	if {$::streamline_dropdown_open == 1 && $::streamline_dropdown_mode eq "clean"} {
-		if {[llength [streamline_get_clean_pinned_slots $compacted]] <= 1} {
-			streamline_close_profile_dropdown
-		}
-	}
-
 	say [translate {Removed}] $::settings(sound_button_out)
-	refresh_favorite_profile_button_labels
+	refresh_profile_bar 1 1
 	if {[string trim $removed_title] ne ""} {
 		popup "[translate {Unpinned:}] $removed_title"
 	} else {
 		popup [translate "Unpinned"]
 	}
+	return 1
+}
+
+proc streamline_toggle_pin_profile {profile_filename {profile_title_raw ""}} {
+	set fn [string trim $profile_filename]
+	if {$fn eq ""} {
+		return 0
+	}
+	if {[streamline_find_pinned_slot_for_profile $fn $profile_title_raw] ne ""} {
+		return [streamline_unpin_profile $fn $profile_title_raw]
+	} else {
+		return [streamline_pin_profile $fn $profile_title_raw]
+	}
+}
+
+proc streamline_pin_current_profile {} {
+	streamline_pin_profile [ifexists ::settings(profile_filename)] [ifexists ::settings(profile_title)]
 }
 
 proc streamline_unpin_current_profile {} {
-	set cur_file [string trim [ifexists ::settings(profile_filename)]]
-	set cur_title [string trim [ifexists ::settings(profile_title)]]
-
-	set slot [streamline_find_pinned_slot_for_profile $cur_file $cur_title]
-	if {$slot eq ""} {
-		popup [translate "Not pinned"]
-		return
-	}
-	streamline_unpin_slot $slot
+	streamline_unpin_profile [ifexists ::settings(profile_filename)] [ifexists ::settings(profile_title)]
 }
 
-# --- Clean Button Click & Long-Press Handlers ---
+# --- Profile Disk Scanner (Visible Profiles Only, Pinned First then Alphabetical Others) ---
+
+proc streamline_parse_profile_metadata {fpath} {
+	set ext [string tolower [file extension $fpath]]
+	set root [file rootname [file tail $fpath]]
+	set content ""
+	catch { set content [encoding convertfrom utf-8 [read_file $fpath]] }
+	if {$content eq ""} {
+		catch { set content [read_file $fpath] }
+	}
+
+	set is_hidden 0
+	set raw_title ""
+	set bev_type ""
+
+	if {$ext eq ".json"} {
+		if {[regexp {"hidden"\s*:\s*"?1"?(?:\s*[,\x7d])} $content]} {
+			set is_hidden 1
+		}
+		if {[regexp {"title"\s*:\s*"((?:[^"\\]|\\.)*)"} $content -> m_title]} {
+			set raw_title [string map [list "\\\"" "\"" "\\/" "/" "\\\\" "\\"] $m_title]
+		}
+		if {[regexp -nocase {"beverage_type"\s*:\s*"([^"]*)"} $content -> m_bev]} {
+			set bev_type $m_bev
+		}
+	} else {
+		if {[regexp -line {^\s*hidden\s+[\{"']?1[\}"']?\s*$} $content]} {
+			set is_hidden 1
+		}
+		if {[regexp -line {^\s*profile_title\s+(.+?)\s*$} $content -> m_title]} {
+			set parsed_title $m_title
+			if {[catch { set parsed_title [lindex $m_title 0] }]} {
+				set parsed_title [string trim $m_title "\{\}\""]
+			}
+			set raw_title $parsed_title
+		}
+		if {[regexp -line -nocase {^\s*beverage_type\s+[\{"']?([^\s\}"']+)[\}"']?} $content -> m_bev]} {
+			set bev_type $m_bev
+		}
+	}
+
+	if {[string trim $raw_title] eq ""} {
+		catch { set raw_title [profile_title $root] }
+	}
+	if {[string trim $raw_title] eq ""} {
+		set raw_title $root
+	}
+
+	set display_title [file tail $raw_title]
+	if {[string trim $display_title] eq ""} {
+		set display_title $raw_title
+	}
+
+	return [dict create \
+		filename $root \
+		raw_title $raw_title \
+		display_title $display_title \
+		beverage_type $bev_type \
+		hidden $is_hidden \
+	]
+}
+
+proc streamline_scan_visible_profiles {} {
+	# Compact any legacy favorite_profiles entries (drop blank " " placeholders / dupes)
+	set fav_dict [ifexists ::settings(favorite_profiles)]
+	if {$fav_dict ne ""} {
+		set compacted [streamline_compact_favorites $fav_dict]
+		if {$compacted ne $fav_dict} {
+			set ::settings(favorite_profiles) $compacted
+			save_settings
+			set fav_dict $compacted
+		}
+	}
+
+	# Build pinned rank map (0, 1, 2, ...) preserving user's pinned order
+	set pinned_rank [dict create]
+	set rank 0
+	foreach pfn [streamline_get_pinned_filenames $fav_dict] {
+		dict set pinned_rank $pfn $rank
+		incr rank
+	}
+
+	set brew_pinned {}
+	set brew_others {}
+	set clean_pinned {}
+	set clean_others {}
+	set seen [dict create]
+
+	set json_files [lsort -dictionary [glob -nocomplain -directory "[homedir]/profiles_v2" *.json]]
+	set tcl_files [lsort -dictionary [glob -nocomplain -directory "[homedir]/profiles" *.tcl]]
+
+	foreach fpath [concat $json_files $tcl_files] {
+		set root [file rootname [file tail $fpath]]
+		if {[dict exists $seen $root]} {
+			continue
+		}
+		dict set seen $root 1
+
+		set meta [streamline_parse_profile_metadata $fpath]
+		if {[dict get $meta hidden] == 1} {
+			continue
+		}
+
+		set raw_title [dict get $meta raw_title]
+		set disp_title [dict get $meta display_title]
+		set bev_type [dict get $meta beverage_type]
+		set is_pinned [dict exists $pinned_rank $root]
+
+		set is_clean 0
+		if {$::streamline_separate_clean_button == 1} {
+			set is_clean [streamline_is_clean_category $root $raw_title $bev_type]
+		}
+
+		if {$is_pinned} {
+			set r [dict get $pinned_rank $root]
+			set entry [list $root $disp_title $raw_title 1 $r]
+			if {$is_clean} {
+				lappend clean_pinned $entry
+			} else {
+				lappend brew_pinned $entry
+			}
+		} else {
+			set entry [list $root $disp_title $raw_title 0 999999]
+			if {$is_clean} {
+				lappend clean_others $entry
+			} else {
+				lappend brew_others $entry
+			}
+		}
+	}
+
+	# Pinned profiles first (in exact pinned order), then all other visible profiles alphabetically
+	set brew_pinned_sorted [lsort -integer -index 4 $brew_pinned]
+	set brew_others_sorted [lsort -dictionary -nocase -index 1 $brew_others]
+	set ::streamline_brew_profiles [concat $brew_pinned_sorted $brew_others_sorted]
+
+	set clean_pinned_sorted [lsort -integer -index 4 $clean_pinned]
+	set clean_others_sorted [lsort -dictionary -nocase -index 1 $clean_others]
+	set ::streamline_clean_profiles [concat $clean_pinned_sorted $clean_others_sorted]
+}
+
+proc streamline_find_fallback_cleaning_profile { {force_refresh 0} } {
+	if {$::streamline_cleaning_profile_filename ne ""} {
+		if {[streamline_profile_file_exists $::streamline_cleaning_profile_filename]} {
+			set ::streamline_resolved_cleaning_profile $::streamline_cleaning_profile_filename
+			return $::streamline_cleaning_profile_filename
+		}
+	}
+
+	set saved_clean [ifexists ::settings(streamline_cleaning_profile)]
+	if {$saved_clean ne "" && [streamline_profile_file_exists $saved_clean]} {
+		set ::streamline_resolved_cleaning_profile $saved_clean
+		return $saved_clean
+	}
+
+	if {!$force_refresh && $::streamline_resolved_cleaning_profile ne ""} {
+		if {[streamline_profile_file_exists $::streamline_resolved_cleaning_profile]} {
+			return $::streamline_resolved_cleaning_profile
+		}
+	}
+
+	foreach guess [list \
+		"Cleaning_forward_flush_x5" \
+		"Cleaning forward flush x5" \
+		"cleaning_forward_flush_x5" \
+		"Cleaning_Forward_Flush_x5" \
+		"Cleaning - Forward Flush x5" \
+		"Forward Flush x5" \
+		"forward_flush_x5" \
+	] {
+		if {[streamline_profile_file_exists $guess]} {
+			set ::streamline_resolved_cleaning_profile $guess
+			return $guess
+		}
+	}
+
+	set target_title_lower [string tolower $::streamline_cleaning_profile_title]
+	set candidate_files [concat \
+		[lsort -dictionary [glob -nocomplain -directory "[homedir]/profiles_v2" *.json]] \
+		[lsort -dictionary [glob -nocomplain -directory "[homedir]/profiles" *.tcl]] \
+	]
+
+	set forward_flush_match ""
+	set first_clean_match ""
+	set first_bev_clean ""
+
+	foreach fpath $candidate_files {
+		set meta [streamline_parse_profile_metadata $fpath]
+		set root [dict get $meta filename]
+		set raw_t [dict get $meta raw_title]
+		set bev_t [dict get $meta beverage_type]
+		set lower_root [string tolower $root]
+		set lower_raw [string tolower $raw_t]
+
+		if {$lower_raw eq $target_title_lower} {
+			set ::streamline_resolved_cleaning_profile $root
+			return $root
+		}
+		if {$forward_flush_match eq "" && ([string match "*forward*flush*x5*" $lower_root] || [string match "*forward*flush*x5*" $lower_raw])} {
+			set forward_flush_match $root
+		}
+		if {$first_clean_match eq "" && ([string match "*clean*" $lower_root] || [string match "*clean*" $lower_raw])} {
+			set first_clean_match $root
+		}
+		if {$first_bev_clean eq "" && [string tolower $bev_t] eq "cleaning"} {
+			set first_bev_clean $root
+		}
+	}
+
+	foreach pick [list $forward_flush_match $first_clean_match $first_bev_clean] {
+		if {$pick ne ""} {
+			set ::streamline_resolved_cleaning_profile $pick
+			return $pick
+		}
+	}
+	return ""
+}
+
+proc streamline_is_cleaning_profile_active {} {
+	if {$::streamline_separate_clean_button != 1} {
+		return 0
+	}
+	set cur_file [ifexists ::settings(profile_filename)]
+	set cur_title [ifexists ::settings(profile_title)]
+	set cur_bev [ifexists ::settings(beverage_type)]
+
+	if {[streamline_is_clean_category $cur_file $cur_title $cur_bev]} {
+		return 1
+	}
+
+	set fallback_clean [streamline_find_fallback_cleaning_profile]
+	if {$fallback_clean ne "" && $cur_file eq $fallback_clean} {
+		return 1
+	}
+	return 0
+}
+
+proc streamline_sync_page_to_active_brew {} {
+	if {[streamline_is_cleaning_profile_active]} {
+		return
+	}
+	set cur_file [ifexists ::settings(profile_filename)]
+	set cur_tail [file tail [ifexists ::settings(profile_title)]]
+	set idx 0
+	foreach entry $::streamline_brew_profiles {
+		lassign $entry fn disp raw is_pin rank
+		if {($cur_file ne "" && $fn eq $cur_file) || ($cur_tail ne "" && $disp eq $cur_tail)} {
+			set ::streamline_brew_page [expr {$idx / $::streamline_brew_page_size}]
+			return
+		}
+		incr idx
+	}
+}
+
+proc streamline_brew_page_step {delta} {
+	if {[dui page current] ne "off" && [dui page current] ne "off_zoomed"} {
+		return
+	}
+	streamline_close_clean_dropdown
+
+	if {$::streamline_brew_total_pages <= 1} {
+		return
+	}
+
+	set new_page [expr {$::streamline_brew_page + $delta}]
+	if {$new_page < 0} {
+		set new_page [expr {$::streamline_brew_total_pages - 1}]
+	} elseif {$new_page >= $::streamline_brew_total_pages} {
+		set new_page 0
+	}
+	set ::streamline_brew_page $new_page
+	refresh_profile_bar 0 0
+}
+
+proc streamline_select_brew_slot {slot_idx} {
+	if {[dui page current] ne "off" && [dui page current] ne "off_zoomed"} {
+		return ""
+	}
+	streamline_close_clean_dropdown
+
+	set target_file [ifexists ::streamline_brew_slot_file($slot_idx)]
+	if {$target_file eq ""} {
+		return ""
+	}
+
+	if {[is_this_a_double_tap "streamline_brew_slot_$slot_idx"] == 1} {
+		say [translate {Edit}] $::settings(sound_button_out)
+		show_profile_editor "" "back_from_settings"
+		return ""
+	}
+
+	say [translate {Select}] $::settings(sound_button_out)
+	set res [select_profile $target_file]
+	if {$res == -1} {
+		popup [translate "Profile file missing"]
+		refresh_profile_bar 1 0
+		return ""
+	}
+
+	copy_settings_from_profile_to_streamline
+	refresh_profile_bar 0 0
+}
+
+proc streamline_longpress_brew_slot {slot_idx} {
+	if {[dui page current] ne "off" && [dui page current] ne "off_zoomed"} {
+		return ""
+	}
+	streamline_close_clean_dropdown
+
+	set target_file [ifexists ::streamline_brew_slot_file($slot_idx)]
+	if {$target_file eq ""} {
+		return ""
+	}
+
+	# Find the raw title from the current scanned list so full title is preserved
+	set raw_title ""
+	foreach entry $::streamline_brew_profiles {
+		if {[lindex $entry 0] eq $target_file} {
+			set raw_title [lindex $entry 2]
+			break
+		}
+	}
+
+	streamline_toggle_pin_profile $target_file $raw_title
+}
 
 proc streamline_toggle_back_from_clean {active_clean_filename} {
-	# Toggle back to the previous non-clean espresso profile
 	if {$::streamline_prev_profile_before_clean ne "" && \
 		$::streamline_prev_profile_before_clean ne $active_clean_filename && \
 		[streamline_profile_file_exists $::streamline_prev_profile_before_clean]} {
 		set res [select_profile $::streamline_prev_profile_before_clean]
 		if {$res != -1} {
 			copy_settings_from_profile_to_streamline
-			refresh_favorite_profile_button_labels
+			refresh_profile_bar 0 1
 			return 1
 		}
 	}
-	# Fallback to last used or first pinned espresso profile
-	set esp_slots [streamline_get_espresso_pinned_slots]
-	if {[llength $esp_slots] > 0} {
-		set target_slot [lindex $esp_slots 0]
-		if {$::streamline_last_espresso_slot ne "" && [lsearch -exact $esp_slots $::streamline_last_espresso_slot] != -1} {
-			set target_slot $::streamline_last_espresso_slot
+	if {[llength $::streamline_brew_profiles] > 0} {
+		set first_brew [lindex [lindex $::streamline_brew_profiles 0] 0]
+		set res [select_profile $first_brew]
+		if {$res != -1} {
+			copy_settings_from_profile_to_streamline
+			refresh_profile_bar 0 1
+			return 1
 		}
-		streamline_profile_select $target_slot 1
-		return 1
 	}
 	return 0
+}
+
+proc streamline_load_clean_profile_file {clean_file} {
+	set cur_file [ifexists ::settings(profile_filename)]
+	if {$cur_file ne "" && $cur_file ne $clean_file && ![streamline_is_cleaning_profile_active]} {
+		set ::streamline_prev_profile_before_clean $cur_file
+	}
+
+	set res [select_profile $clean_file]
+	if {$res == -1} {
+		popup [translate "Cleaning profile not found"]
+		return 0
+	}
+
+	set ::streamline_last_clean_file $clean_file
+	copy_settings_from_profile_to_streamline
+	refresh_profile_bar 0 0
+	return 1
 }
 
 proc streamline_cleaning_profile_click {} {
@@ -2557,125 +2757,80 @@ proc streamline_cleaning_profile_click {} {
 		return ""
 	}
 
-	set profiles [ifexists ::settings(favorite_profiles)]
-	set clean_slots [streamline_get_clean_pinned_slots $profiles]
-	set clean_count [llength $clean_slots]
+	set clean_count [llength $::streamline_clean_profiles]
 
-	# Case 1: More than 1 cleaning/flush/test profile pinned -> behaves as a dropdown toggle!
+	# Case 1: 2+ visible cleaning/flush/test profiles -> toggle Clean dropdown
 	if {$clean_count > 1} {
-		streamline_toggle_profile_dropdown "clean"
+		streamline_toggle_clean_dropdown
 		return
 	}
 
-	# Close any open espresso dropdown before loading single clean profile
-	streamline_close_profile_dropdown
+	streamline_close_clean_dropdown
 
-	# Case 2: Exactly 1 cleaning/flush/test profile pinned -> direct load / toggle back
+	# Case 2: Exactly 1 visible cleaning/flush/test profile -> direct load / toggle back
 	if {$clean_count == 1} {
-		set slot [lindex $clean_slots 0]
-		set clean_profile ""
-		catch { set clean_profile [dict get $profiles $slot name] }
-		if {$clean_profile eq ""} {
+		set clean_file [lindex [lindex $::streamline_clean_profiles 0] 0]
+		if {[ifexists ::settings(profile_filename)] eq $clean_file && $::streamline_cleaning_toggle_back == 1} {
+			streamline_toggle_back_from_clean $clean_file
 			return
 		}
-
-		set cur_file [ifexists ::settings(profile_filename)]
-		if {$cur_file eq $clean_profile && $::streamline_cleaning_toggle_back == 1} {
-			streamline_toggle_back_from_clean $clean_profile
-			return
-		}
-
-		if {$cur_file ne "" && ![streamline_is_cleaning_profile_active]} {
-			set ::streamline_prev_profile_before_clean $cur_file
-		}
-
-		set ::streamline_last_clean_slot $slot
-		streamline_profile_select $slot 1
+		streamline_load_clean_profile_file $clean_file
 		return
 	}
 
-	# Case 3: 0 cleaning/flush/test profiles pinned -> load Cleaning/Forward Flush x5 only
-	set clean_profile [streamline_find_cleaning_profile]
-	if {$clean_profile eq ""} {
-		set clean_profile [streamline_find_cleaning_profile 1]
+	# Case 3: 0 visible cleaning/flush/test profiles -> load Cleaning/Forward Flush x5 fallback
+	set clean_file [streamline_find_fallback_cleaning_profile]
+	if {$clean_file eq ""} {
+		set clean_file [streamline_find_fallback_cleaning_profile 1]
 	}
-	if {$clean_profile eq ""} {
-		popup [translate "Cleaning/Forward Flush x5 not found - load it & long-press Clean"]
-		return
-	}
-
-	if {[streamline_is_cleaning_profile_active] && $::streamline_cleaning_toggle_back == 1} {
-		streamline_toggle_back_from_clean $clean_profile
-		return
-	}
-
-	set cur_file [ifexists ::settings(profile_filename)]
-	if {$cur_file ne "" && $cur_file ne $clean_profile && ![streamline_is_cleaning_profile_active]} {
-		set ::streamline_prev_profile_before_clean $cur_file
-	}
-
-	set res [select_profile $clean_profile]
-	if {$res == -1} {
+	if {$clean_file eq ""} {
 		popup [translate "Cleaning/Forward Flush x5 not found"]
 		return
 	}
 
-	copy_settings_from_profile_to_streamline
-	refresh_favorite_profile_button_labels
+	if {[streamline_is_cleaning_profile_active] && $::streamline_cleaning_toggle_back == 1} {
+		streamline_toggle_back_from_clean $clean_file
+		return
+	}
+	streamline_load_clean_profile_file $clean_file
 }
 
 proc streamline_cleaning_button_longpress {} {
 	if {[dui page current] ne "off" && [dui page current] ne "off_zoomed"} {
 		return ""
 	}
+	streamline_close_clean_dropdown
 
-	streamline_close_profile_dropdown
-
-	set clean_slots [streamline_get_clean_pinned_slots]
-	set clean_count [llength $clean_slots]
-
-	if {$clean_count > 1} {
-		# Same long-press behavior as Button 1: open Profile Editor
-		say [translate {Edit}] $::settings(sound_button_out)
-		show_profile_editor "" "back_from_settings"
-		return
+	if {[llength $::streamline_clean_profiles] == 0} {
+		set cur_file [ifexists ::settings(profile_filename)]
+		if {$cur_file ne ""} {
+			set ::settings(streamline_cleaning_profile) $cur_file
+			set ::streamline_resolved_cleaning_profile $cur_file
+			save_settings
+			refresh_profile_bar 0 0
+			say [translate {Save}] $::settings(sound_button_out)
+			popup "[translate {Clean profile set:}] [file tail [ifexists ::settings(profile_title)]]"
+			return
+		}
 	}
 
-	if {$clean_count == 1} {
-		# Unpin the single pinned clean profile so Button 2 reverts to Cleaning/Forward Flush x5
-		streamline_unpin_slot [lindex $clean_slots 0]
-		return
-	}
-
-	# 0 pinned: assign currently loaded profile as default fallback cleaning profile
-	set cur_file [ifexists ::settings(profile_filename)]
-	if {$cur_file eq ""} {
-		popup [translate "No profile loaded"]
-		return
-	}
-
-	set ::settings(streamline_cleaning_profile) $cur_file
-	set ::streamline_resolved_cleaning_profile $cur_file
-	save_settings
-	refresh_favorite_profile_button_labels
-	say [translate {Save}] $::settings(sound_button_out)
-	popup "[translate {Clean profile set:}] [file tail [ifexists ::settings(profile_title)]]"
+	say [translate {Edit}] $::settings(sound_button_out)
+	show_profile_editor "" "back_from_settings"
 }
 
-# --- Dynamic Floating Dropdown Widget (Shared by Button 1 & Button 2) ---
+# --- Clean Dropdown Widget (Auto-used when separate_clean_button == 1 and 2+ clean profiles exist) ---
 
-proc streamline_build_profile_dropdown {} {
-	catch { destroy .streamline_profile_dd }
+proc streamline_build_clean_dropdown {} {
+	catch { destroy .streamline_clean_dd }
 
 	set border_w [rescale_x_skin 2]
 	if {$border_w < 1} { set border_w 1 }
 
-	frame .streamline_profile_dd -bg $::profile_button_background_selected_color -bd $border_w -relief flat -highlightthickness 0
-	frame .streamline_profile_dd.inner -bg $::box_color -bd 0 -highlightthickness 0
-	pack .streamline_profile_dd.inner -fill both -expand 1
+	frame .streamline_clean_dd -bg $::profile_button_background_selected_color -bd $border_w -relief flat -highlightthickness 0
+	frame .streamline_clean_dd.inner -bg $::box_color -bd 0 -highlightthickness 0
+	pack .streamline_clean_dd.inner -fill both -expand 1
 
-	# Scrollable list container
-	set list_wrap ".streamline_profile_dd.inner.list_wrap"
+	set list_wrap ".streamline_clean_dd.inner.list_wrap"
 	frame $list_wrap -bg $::profile_button_background_color -bd 0 -highlightthickness 0
 	pack $list_wrap -fill x -side top
 
@@ -2683,7 +2838,7 @@ proc streamline_build_profile_dropdown {} {
 		-bg $::profile_button_background_color \
 		-bd 0 \
 		-highlightthickness 0 \
-		-yscrollcommand [list streamline_dropdown_on_yscroll]
+		-yscrollcommand [list streamline_clean_dd_on_yscroll]
 
 	set sb_w [rescale_x_skin 28]
 	if {$sb_w < 14} { set sb_w 14 }
@@ -2703,14 +2858,13 @@ proc streamline_build_profile_dropdown {} {
 
 	pack $list_wrap.cv -side left -fill both -expand 1
 
-	# Mousewheel scrolling on desktop
-	bind $list_wrap.cv <MouseWheel> { streamline_dropdown_scroll_step [expr {-%D > 0 ? 1 : -1}] }
-	bind $list_wrap.cv <Button-4> { streamline_dropdown_scroll_step -1 }
-	bind $list_wrap.cv <Button-5> { streamline_dropdown_scroll_step 1 }
+	bind $list_wrap.cv <MouseWheel> { streamline_clean_dd_scroll_step [expr {-%D > 0 ? 1 : -1}] }
+	bind $list_wrap.cv <Button-4> { streamline_clean_dd_scroll_step -1 }
+	bind $list_wrap.cv <Button-5> { streamline_clean_dd_scroll_step 1 }
 
-	# Touch scroll pager bar (shown automatically only when list count > max_visible_rows)
+	# Touch scroll pager bar (shown automatically if >8 clean profiles)
 	set pager_h [rescale_y_skin 74]
-	set pager ".streamline_profile_dd.inner.pager"
+	set pager ".streamline_clean_dd.inner.pager"
 	frame $pager -bg $::box_color -height $pager_h -bd 0 -highlightthickness 0
 	pack propagate $pager 0
 
@@ -2722,7 +2876,7 @@ proc streamline_build_profile_dropdown {} {
 		-fg $::profile_title_color \
 		-activebackground $::profile_button_background_selected_color \
 		-activeforeground $::profile_button_button_selected_color \
-		-command { say [translate {Up}] $::settings(sound_button_out); streamline_dropdown_scroll_step -3 }
+		-command { say [translate {Up}] $::settings(sound_button_out); streamline_clean_dd_scroll_step -3 }
 
 	label $pager.info \
 		-text "" \
@@ -2738,43 +2892,19 @@ proc streamline_build_profile_dropdown {} {
 		-fg $::profile_title_color \
 		-activebackground $::profile_button_background_selected_color \
 		-activeforeground $::profile_button_button_selected_color \
-		-command { say [translate {Down}] $::settings(sound_button_out); streamline_dropdown_scroll_step 3 }
+		-command { say [translate {Down}] $::settings(sound_button_out); streamline_clean_dd_scroll_step 3 }
 
 	pack $pager.up -side left -fill both -expand 1
 	pack $pager.info -side left -fill y -padx [rescale_x_skin 12]
 	pack $pager.down -side right -fill both -expand 1
 
-	# Divider above Pin bar
-	frame .streamline_profile_dd.inner.sep_pin -bg $::box_line_color -height 2 -bd 0 -highlightthickness 0
-	pack .streamline_profile_dd.inner.sep_pin -fill x -side top
-
-	# Dedicated Pin Current Profile button bar
-	set pin_h [rescale_y_skin 96]
-	set pinbar ".streamline_profile_dd.inner.pinbar"
-	frame $pinbar -bg $::profile_button_background_unused_color -height $pin_h -bd 0 -highlightthickness 0
-	pack propagate $pinbar 0
-	pack $pinbar -fill x -side top
-
-	button $pinbar.btn \
-		-text "+  [translate {Pin Current Profile}]" \
-		-font "Inter-Bold13" \
-		-anchor center \
-		-bd 0 -relief flat -highlightthickness 0 \
-		-bg $::profile_button_background_unused_color \
-		-fg $::profile_title_color \
-		-activebackground $::profile_button_background_selected_color \
-		-activeforeground $::profile_button_button_selected_color \
-		-command { streamline_pin_current_profile }
-
-	pack $pinbar.btn -fill both -expand 1
-
 	# Divider above Footer
-	frame .streamline_profile_dd.inner.sep_foot -bg $::box_line_color -height 2 -bd 0 -highlightthickness 0
-	pack .streamline_profile_dd.inner.sep_foot -fill x -side top
+	frame .streamline_clean_dd.inner.sep_foot -bg $::box_line_color -height 2 -bd 0 -highlightthickness 0
+	pack .streamline_clean_dd.inner.sep_foot -fill x -side top
 
 	# Footer row: All Profiles | Edit | Close
 	set foot_h [rescale_y_skin 92]
-	set foot ".streamline_profile_dd.inner.footer"
+	set foot ".streamline_clean_dd.inner.footer"
 	frame $foot -bg $::settings_sleep_button_color -height $foot_h -bd 0 -highlightthickness 0
 	pack propagate $foot 0
 	pack $foot -fill x -side top
@@ -2787,7 +2917,7 @@ proc streamline_build_profile_dropdown {} {
 		-fg $::settings_sleep_button_text_color \
 		-activebackground $::profile_button_background_selected_color \
 		-activeforeground $::profile_button_button_selected_color \
-		-command { say [translate {Profiles}] $::settings(sound_button_out); streamline_close_profile_dropdown; show_settings settings_1 back_from_settings }
+		-command { say [translate {Profiles}] $::settings(sound_button_out); streamline_close_clean_dropdown; show_settings settings_1 back_from_settings }
 
 	button $foot.edit \
 		-text [translate "Edit"] \
@@ -2797,7 +2927,7 @@ proc streamline_build_profile_dropdown {} {
 		-fg $::settings_sleep_button_text_color \
 		-activebackground $::profile_button_background_selected_color \
 		-activeforeground $::profile_button_button_selected_color \
-		-command { say [translate {Edit}] $::settings(sound_button_out); streamline_close_profile_dropdown; show_profile_editor "" "back_from_settings" }
+		-command { say [translate {Edit}] $::settings(sound_button_out); streamline_close_clean_dropdown; show_profile_editor "" "back_from_settings" }
 
 	button $foot.close \
 		-text "[translate {Close}] ▲" \
@@ -2807,7 +2937,7 @@ proc streamline_build_profile_dropdown {} {
 		-fg $::settings_sleep_button_text_color \
 		-activebackground $::profile_button_background_selected_color \
 		-activeforeground $::profile_button_button_selected_color \
-		-command { say [translate {Close}] $::settings(sound_button_out); streamline_close_profile_dropdown }
+		-command { say [translate {Close}] $::settings(sound_button_out); streamline_close_clean_dropdown }
 
 	pack $foot.all -side left -fill both -expand 1
 	frame $foot.vsep1 -bg $::box_line_color -width 2 -bd 0 -highlightthickness 0
@@ -2818,74 +2948,68 @@ proc streamline_build_profile_dropdown {} {
 	pack $foot.close -side left -fill both -expand 1
 }
 
-proc streamline_dropdown_on_yscroll {first last} {
-	catch { .streamline_profile_dd.inner.list_wrap.sb set $first $last }
-	set total $::streamline_dropdown_total_rows
-	set max_vis $::streamline_dropdown_max_visible_rows
+proc streamline_clean_dd_on_yscroll {first last} {
+	catch { .streamline_clean_dd.inner.list_wrap.sb set $first $last }
+	set total $::streamline_clean_dd_total_rows
+	set max_vis $::streamline_clean_dd_max_visible_rows
 	if {$total > $max_vis} {
 		set top_idx [expr {int(round($first * $total))}]
 		set max_top [expr {$total - $max_vis}]
 		if {$top_idx < 0} { set top_idx 0 }
 		if {$top_idx > $max_top} { set top_idx $max_top }
-		set ::streamline_dropdown_scroll_top $top_idx
+		set ::streamline_clean_dd_scroll_top $top_idx
 		set first_shown [expr {$top_idx + 1}]
 		set last_shown [expr {$top_idx + $max_vis}]
 		if {$last_shown > $total} { set last_shown $total }
-		catch { .streamline_profile_dd.inner.pager.info configure -text "$first_shown-$last_shown / $total" }
+		catch { .streamline_clean_dd.inner.pager.info configure -text "$first_shown-$last_shown / $total" }
 	}
 }
 
-proc streamline_dropdown_scroll_step {delta_rows} {
-	set total $::streamline_dropdown_total_rows
-	set max_vis $::streamline_dropdown_max_visible_rows
+proc streamline_clean_dd_scroll_step {delta_rows} {
+	set total $::streamline_clean_dd_total_rows
+	set max_vis $::streamline_clean_dd_max_visible_rows
 	if {$total <= $max_vis} {
 		return
 	}
 	set max_top [expr {$total - $max_vis}]
-	set new_top [expr {$::streamline_dropdown_scroll_top + $delta_rows}]
+	set new_top [expr {$::streamline_clean_dd_scroll_top + $delta_rows}]
 	if {$new_top < 0} { set new_top 0 }
 	if {$new_top > $max_top} { set new_top $max_top }
-	set ::streamline_dropdown_scroll_top $new_top
+	set ::streamline_clean_dd_scroll_top $new_top
 	set frac [expr {double($new_top) / double($total)}]
-	catch { .streamline_profile_dd.inner.list_wrap.cv yview moveto $frac }
+	catch { .streamline_clean_dd.inner.list_wrap.cv yview moveto $frac }
 	set first_shown [expr {$new_top + 1}]
 	set last_shown [expr {$new_top + $max_vis}]
 	if {$last_shown > $total} { set last_shown $total }
-	catch { .streamline_profile_dd.inner.pager.info configure -text "$first_shown-$last_shown / $total" }
+	catch { .streamline_clean_dd.inner.pager.info configure -text "$first_shown-$last_shown / $total" }
 }
 
-proc streamline_refresh_dropdown_items {} {
-	if {![winfo exists .streamline_profile_dd]} {
+proc streamline_refresh_clean_dropdown_items {} {
+	if {![winfo exists .streamline_clean_dd]} {
 		return
 	}
 
-	set list_wrap ".streamline_profile_dd.inner.list_wrap"
+	set list_wrap ".streamline_clean_dd.inner.list_wrap"
 	set cv "$list_wrap.cv"
 	set rows_frame "$cv.rows"
 	set sb "$list_wrap.sb"
-	set pager ".streamline_profile_dd.inner.pager"
+	set pager ".streamline_clean_dd.inner.pager"
 
-	# Clear previous dynamic rows
 	foreach child [winfo children $rows_frame] {
 		destroy $child
 	}
 
-	set profiles [ifexists ::settings(favorite_profiles)]
-	set mode $::streamline_dropdown_mode
-	set mode_slots [streamline_get_slots_for_mode $mode $profiles]
-	set count [llength $mode_slots]
-	set ::streamline_dropdown_total_rows $count
+	set count [llength $::streamline_clean_profiles]
+	set ::streamline_clean_dd_total_rows $count
 
-	set cur_title_raw [ifexists ::settings(profile_title)]
-	set cur_title [file tail $cur_title_raw]
 	set cur_file [ifexists ::settings(profile_filename)]
-	set cur_bev [ifexists ::settings(beverage_type)]
-	set is_cleaning_active [streamline_is_cleaning_profile_active]
+	set cur_tail [file tail [ifexists ::settings(profile_title)]]
+	set is_clean_active [streamline_is_cleaning_profile_active]
 
-	set max_vis $::streamline_dropdown_max_visible_rows
+	set max_vis $::streamline_clean_dd_max_visible_rows
 	set needs_scroll [expr {$count > $max_vis}]
 
-	set panel_w [rescale_x_skin 660]
+	set panel_w [rescale_x_skin 600]
 	set border_w [rescale_x_skin 2]
 	if {$border_w < 1} { set border_w 1 }
 	set sb_w [rescale_x_skin 28]
@@ -2900,65 +3024,40 @@ proc streamline_refresh_dropdown_items {} {
 
 	set row_h [rescale_y_skin 98]
 	set sep_h 2
-	set act_w [rescale_x_skin 104]
+	set act_w [rescale_x_skin 100]
 	set pad_x [rescale_x_skin 24]
 	set wrap_w [expr {$cv_w - $act_w - (2 * $pad_x)}]
 	if {$wrap_w < 120} { set wrap_w 120 }
 
 	if {$count == 0} {
-		set empty_row "$rows_frame.empty"
-		frame $empty_row -bg $::profile_button_background_unused_color -height $row_h -bd 0 -highlightthickness 0
-		pack propagate $empty_row 0
-		pack $empty_row -fill x -side top
-
-		set empty_txt [translate "No pinned profiles yet"]
-		if {$mode eq "clean"} {
-			set empty_txt [translate "No pinned clean/flush/test profiles"]
-		}
-		label $empty_row.lbl \
-			-text $empty_txt \
-			-font "Inter-Bold13" \
-			-anchor center \
-			-bg $::profile_button_background_unused_color \
-			-fg $::dataline_label_color
-		pack $empty_row.lbl -fill both -expand 1
-
 		set total_h $row_h
 		set vis_h $row_h
 	} else {
 		set idx 0
-		foreach slot $mode_slots {
+		foreach entry $::streamline_clean_profiles {
 			incr idx
-			set slot_name ""
-			set slot_title_raw ""
-			catch { set slot_name [dict get $profiles $slot name] }
-			catch { set slot_title_raw [dict get $profiles $slot title] }
-			set slot_title [file tail $slot_title_raw]
+			lassign $entry fn disp raw is_pin rank
 
 			set is_selected 0
-			if {$mode eq "clean"} {
-				if {$is_cleaning_active && ($slot_name eq $cur_file || $slot_title eq $cur_title)} {
-					set is_selected 1
-				}
-			} else {
-				if {!$is_cleaning_active && ($slot_name eq $cur_file || $slot_title eq $cur_title)} {
-					set is_selected 1
-				}
+			if {$is_clean_active && ($fn eq $cur_file || $disp eq $cur_tail)} {
+				set is_selected 1
 			}
 
 			if {$is_selected} {
 				set bg $::profile_button_background_selected_color
 				set fg $::profile_button_button_selected_color
-				set lbl "●  $slot_title"
-				set act_fg $::profile_button_button_selected_color
+				set lbl "●  $disp"
+				set pin_fg $::profile_button_button_selected_color
 			} else {
 				set bg $::profile_button_background_color
 				set fg $::profile_button_not_selected_color
-				set lbl "    $slot_title"
-				set act_fg $::dataline_label_color
+				set lbl "    $disp"
+				set pin_fg [expr {$is_pin ? $::profile_title_color : $::dataline_label_color}]
 			}
 
-			set row "$rows_frame.row_$slot"
+			set pin_sym [expr {$is_pin ? "★" : "☆"}]
+
+			set row "$rows_frame.row_$idx"
 			frame $row -bg $bg -height $row_h -bd 0 -highlightthickness 0
 			pack propagate $row 0
 			pack $row -fill x -side top
@@ -2974,33 +3073,32 @@ proc streamline_refresh_dropdown_items {} {
 				-bg $bg -fg $fg \
 				-activebackground $::profile_button_background_selected_color \
 				-activeforeground $::profile_button_button_selected_color \
-				-command [list streamline_dropdown_pick_slot $slot]
+				-command [list streamline_clean_dd_pick_file $fn]
 
 			frame $row.act_wrap -bg $bg -width $act_w -bd 0 -highlightthickness 0
 			pack propagate $row.act_wrap 0
 
 			button $row.act_wrap.btn \
-				-text "✕" \
+				-text $pin_sym \
 				-font "Inter-Bold13" \
 				-anchor center \
 				-bd 0 -relief flat -highlightthickness 0 \
-				-bg $bg -fg $act_fg \
-				-activebackground $::progress_bar_red \
-				-activeforeground "#FFFFFF" \
-				-command [list streamline_unpin_slot $slot]
+				-bg $bg -fg $pin_fg \
+				-activebackground $::profile_button_background_selected_color \
+				-activeforeground $::profile_button_button_selected_color \
+				-command [list streamline_toggle_pin_profile $fn $raw]
 
 			pack $row.act_wrap.btn -fill both -expand 1
 			pack $row.act_wrap -side right -fill y
 			pack $row.main -side left -fill both -expand 1
 
-			# Mousewheel support on row buttons too
-			bind $row.main <MouseWheel> { streamline_dropdown_scroll_step [expr {-%D > 0 ? 1 : -1}] }
-			bind $row.main <Button-4> { streamline_dropdown_scroll_step -1 }
-			bind $row.main <Button-5> { streamline_dropdown_scroll_step 1 }
+			bind $row.main <MouseWheel> { streamline_clean_dd_scroll_step [expr {-%D > 0 ? 1 : -1}] }
+			bind $row.main <Button-4> { streamline_clean_dd_scroll_step -1 }
+			bind $row.main <Button-5> { streamline_clean_dd_scroll_step 1 }
 
 			if {$idx < $count} {
-				frame $rows_frame.sep_$slot -bg $::box_line_color -height $sep_h -bd 0 -highlightthickness 0
-				pack $rows_frame.sep_$slot -fill x -side top
+				frame $rows_frame.sep_$idx -bg $::box_line_color -height $sep_h -bd 0 -highlightthickness 0
+				pack $rows_frame.sep_$idx -fill x -side top
 			}
 		}
 
@@ -3012,11 +3110,9 @@ proc streamline_refresh_dropdown_items {} {
 		}
 	}
 
-	# Configure canvas viewport height & embedded frame width
 	$cv configure -width $cv_w -height $vis_h -scrollregion [list 0 0 $cv_w $total_h]
 	$cv itemconfigure rows_win -width $cv_w
 
-	# Show or hide scrollbar + touch pager bar safely via winfo manager
 	if {$needs_scroll} {
 		if {[winfo manager $sb] ne "pack"} {
 			pack $sb -side right -fill y -before $cv
@@ -3025,16 +3121,16 @@ proc streamline_refresh_dropdown_items {} {
 			pack $pager -fill x -side top -after $list_wrap
 		}
 		set max_top [expr {$count - $max_vis}]
-		if {$::streamline_dropdown_scroll_top > $max_top} {
-			set ::streamline_dropdown_scroll_top $max_top
+		if {$::streamline_clean_dd_scroll_top > $max_top} {
+			set ::streamline_clean_dd_scroll_top $max_top
 		}
-		if {$::streamline_dropdown_scroll_top < 0} {
-			set ::streamline_dropdown_scroll_top 0
+		if {$::streamline_clean_dd_scroll_top < 0} {
+			set ::streamline_clean_dd_scroll_top 0
 		}
-		set frac [expr {double($::streamline_dropdown_scroll_top) / double($count)}]
+		set frac [expr {double($::streamline_clean_dd_scroll_top) / double($count)}]
 		$cv yview moveto $frac
-		set first_shown [expr {$::streamline_dropdown_scroll_top + 1}]
-		set last_shown [expr {$::streamline_dropdown_scroll_top + $max_vis}]
+		set first_shown [expr {$::streamline_clean_dd_scroll_top + 1}]
+		set last_shown [expr {$::streamline_clean_dd_scroll_top + $max_vis}]
 		if {$last_shown > $count} { set last_shown $count }
 		$pager.info configure -text "$first_shown-$last_shown / $count"
 	} else {
@@ -3044,119 +3140,120 @@ proc streamline_refresh_dropdown_items {} {
 		if {[winfo manager $pager] eq "pack"} {
 			pack forget $pager
 		}
-		set ::streamline_dropdown_scroll_top 0
+		set ::streamline_clean_dd_scroll_top 0
 		$cv yview moveto 0.0
 	}
-
-	# Update the "+ Pin Current Profile" bar state
-	set pin_btn ".streamline_profile_dd.inner.pinbar.btn"
-	if {[winfo exists $pin_btn]} {
-		set already_slot [streamline_find_pinned_slot_for_profile $cur_file $cur_title_raw]
-		if {$cur_file eq ""} {
-			$pin_btn configure -text "+  [translate {Pin Current Profile}]" -fg $::dataline_label_color
-		} elseif {$already_slot ne ""} {
-			$pin_btn configure -text "✓  [translate {Current Profile Pinned}]" -fg $::dataline_label_color
-		} else {
-			set short_t $cur_title
-			if {[string length $short_t] > 22} {
-				set short_t "[string range $short_t 0 20]…"
-			}
-			if {[streamline_is_clean_category $cur_file $cur_title_raw $cur_bev]} {
-				$pin_btn configure -text "+  [translate {Pin to Clean:}] \"$short_t\"" -fg $::profile_title_color
-			} else {
-				$pin_btn configure -text "+  [translate {Pin}] \"$short_t\"" -fg $::profile_title_color
-			}
-		}
-	}
 }
 
-proc streamline_dropdown_pick_slot {slot} {
-	set profiles [ifexists ::settings(favorite_profiles)]
-	set slot_name ""
-	set slot_title ""
-	catch { set slot_name [dict get $profiles $slot name] }
-	catch { set slot_title [dict get $profiles $slot title] }
-
-	if {[streamline_is_clean_category $slot_name $slot_title]} {
-		set cur_file [ifexists ::settings(profile_filename)]
-		if {$cur_file ne "" && ![streamline_is_cleaning_profile_active]} {
-			set ::streamline_prev_profile_before_clean $cur_file
-		}
-		set ::streamline_last_clean_slot $slot
-	} else {
-		set ::streamline_last_espresso_slot $slot
-	}
-
-	streamline_close_profile_dropdown
+proc streamline_clean_dd_pick_file {clean_file} {
+	streamline_close_clean_dropdown
 	say [translate {Select}] $::settings(sound_button_out)
-	streamline_profile_select $slot 1
+	streamline_load_clean_profile_file $clean_file
 }
 
-proc streamline_update_top_button_labels {} {
-	set profiles [ifexists ::settings(favorite_profiles)]
-	set esp_slots [streamline_get_espresso_pinned_slots $profiles]
-	set clean_slots [streamline_get_clean_pinned_slots $profiles]
-	set clean_count [llength $clean_slots]
+proc streamline_open_clean_dropdown {} {
+	if {[dui page current] ne "off" && [dui page current] ne "off_zoomed"} {
+		return
+	}
+	if {![winfo exists .streamline_clean_dd]} {
+		streamline_build_clean_dropdown
+	}
+	set ::streamline_clean_dd_scroll_top 0
+	streamline_refresh_clean_dropdown_items
+	set ::streamline_clean_dd_open 1
+	set ::streamline_clean_dd_toggle_guard [clock milliseconds]
+	streamline_update_clean_button_appearance
 
-	set cur_title_display [file tail [ifexists ::settings(profile_title)]]
+	# Right-aligned with Clean button right edge (x = 1820 - 600 = 1220)
+	place .streamline_clean_dd -in .can -x [rescale_x_skin 1220] -y [rescale_y_skin 182] -width [rescale_x_skin 600]
+	raise .streamline_clean_dd
+}
+
+proc streamline_close_clean_dropdown {} {
+	if {[winfo exists .streamline_clean_dd]} {
+		catch { place forget .streamline_clean_dd }
+	}
+	if {$::streamline_clean_dd_open != 0} {
+		set ::streamline_clean_dd_open 0
+		streamline_update_clean_button_appearance
+	}
+}
+
+proc streamline_toggle_clean_dropdown {} {
+	if {[dui page current] ne "off" && [dui page current] ne "off_zoomed"} {
+		streamline_close_clean_dropdown
+		return
+	}
+	if {$::streamline_clean_dd_open == 1} {
+		streamline_close_clean_dropdown
+	} else {
+		streamline_open_clean_dropdown
+	}
+}
+
+proc streamline_maybe_close_clean_dropdown_outside {x y} {
+	if {!$::streamline_clean_dd_open} {
+		return
+	}
+	if {[expr {[clock milliseconds] - $::streamline_clean_dd_toggle_guard}] < 250} {
+		return
+	}
+	# Ignore taps inside the Clean button (x=1500..1820, y=45..175 + tap_pad)
+	set tx1 [rescale_x_skin 1494]
+	set ty1 [rescale_y_skin 5]
+	set tx2 [rescale_x_skin 1826]
+	set ty2 [rescale_y_skin 215]
+	if {$x >= $tx1 && $x <= $tx2 && $y >= $ty1 && $y <= $ty2} {
+		return
+	}
+	streamline_close_clean_dropdown
+}
+
+proc streamline_update_clean_button_appearance {} {
+	if {$::streamline_separate_clean_button != 1} {
+		return
+	}
+
+	set clean_count [llength $::streamline_clean_profiles]
 	set is_clean_active [streamline_is_cleaning_profile_active]
+	set cur_file [ifexists ::settings(profile_filename)]
+	set cur_tail [file tail [ifexists ::settings(profile_title)]]
 
-	# --- Button 1: Espresso Profiles Dropdown label ---
-	if {$is_clean_active} {
-		# When a clean/flush/test profile is active, show last selected espresso favorite (or "Profiles")
-		set esp_label ""
-		if {$::streamline_last_espresso_slot ne "" && [lsearch -exact $esp_slots $::streamline_last_espresso_slot] != -1} {
-			catch { set esp_label [file tail [dict get $profiles $::streamline_last_espresso_slot title]] }
-		}
-		if {[string trim $esp_label] eq "" && [llength $esp_slots] > 0} {
-			catch { set esp_label [file tail [dict get $profiles [lindex $esp_slots 0] title]] }
-		}
-		if {[string trim $esp_label] eq ""} {
-			set esp_label [translate "Profiles"]
-		}
-	} else {
-		set esp_label $cur_title_display
-		if {[string trim $esp_label] eq ""} {
-			set esp_label [translate "Profiles"]
-		}
-	}
-
-	if {$::streamline_dropdown_open == 1 && $::streamline_dropdown_mode eq "espresso"} {
-		set ::streamline_profile_dropdown_label "$esp_label ▲"
-	} else {
-		set ::streamline_profile_dropdown_label "$esp_label ▼"
-	}
-
-	# --- Button 2: Clean/Flush/Test Button label ---
 	if {$clean_count > 1} {
-		# Dropdown mode (>1 clean/flush/test profile pinned)
-		if {$is_clean_active && [string trim $cur_title_display] ne ""} {
-			set clean_label $cur_title_display
+		if {$is_clean_active && [string trim $cur_tail] ne ""} {
+			set clean_label $cur_tail
 		} else {
 			set clean_label ""
-			if {$::streamline_last_clean_slot ne "" && [lsearch -exact $clean_slots $::streamline_last_clean_slot] != -1} {
-				catch { set clean_label [file tail [dict get $profiles $::streamline_last_clean_slot title]] }
+			if {$::streamline_last_clean_file ne ""} {
+				foreach entry $::streamline_clean_profiles {
+					lassign $entry fn disp raw is_pin rank
+					if {$fn eq $::streamline_last_clean_file} {
+						set clean_label $disp
+						break
+					}
+				}
 			}
-			if {[string trim $clean_label] eq ""} {
-				catch { set clean_label [file tail [dict get $profiles [lindex $clean_slots 0] title]] }
+			if {$clean_label eq ""} {
+				set clean_label [lindex [lindex $::streamline_clean_profiles 0] 1]
 			}
 			if {[string trim $clean_label] eq ""} {
 				set clean_label [translate "Clean"]
 			}
 		}
 
-		if {$::streamline_dropdown_open == 1 && $::streamline_dropdown_mode eq "clean"} {
+		if {$::streamline_clean_dd_open == 1} {
 			set ::streamline_cleaning_btn_display_label "$clean_label ▲"
 		} else {
 			set ::streamline_cleaning_btn_display_label "$clean_label ▼"
 		}
 	} elseif {$clean_count == 1} {
-		# Single pinned clean/flush/test profile -> direct button (no dropdown arrow)
-		set only_slot [lindex $clean_slots 0]
-		set clean_label ""
-		catch { set clean_label [file tail [dict get $profiles $only_slot title]] }
+		lassign [lindex $::streamline_clean_profiles 0] fn disp raw is_pin rank
+		set clean_label $disp
 		if {[string trim $clean_label] eq ""} {
 			set clean_label $::streamline_cleaning_button_label
+		}
+		if {$is_pin && $::streamline_pinned_prefix ne ""} {
+			set clean_label "${::streamline_pinned_prefix}${clean_label}"
 		}
 		if {$is_clean_active} {
 			set ::streamline_cleaning_btn_display_label "● $clean_label"
@@ -3164,241 +3261,205 @@ proc streamline_update_top_button_labels {} {
 			set ::streamline_cleaning_btn_display_label $clean_label
 		}
 	} else {
-		# 0 pinned clean/flush/test profiles -> Cleaning/Forward Flush x5 only (no dropdown arrow)
 		if {$is_clean_active} {
 			set ::streamline_cleaning_btn_display_label "● $::streamline_cleaning_button_label"
 		} else {
 			set ::streamline_cleaning_btn_display_label $::streamline_cleaning_button_label
 		}
 	}
-}
 
-proc streamline_open_profile_dropdown { {mode "espresso"} } {
-	if {[dui page current] ne "off" && [dui page current] ne "off_zoomed"} {
-		return
-	}
-	if {![winfo exists .streamline_profile_dd]} {
-		streamline_build_profile_dropdown
-	}
-	set ::streamline_dropdown_mode $mode
-	set ::streamline_dropdown_scroll_top 0
-	streamline_refresh_dropdown_items
-	set ::streamline_dropdown_open 1
-	set ::streamline_dropdown_toggle_guard [clock milliseconds]
-	streamline_update_top_button_labels
-
-	# Align panel flush with Button 1 left (x=40) or Button 2 left (x=380)
-	if {$mode eq "clean"} {
-		set panel_x 380
-	} else {
-		set panel_x 40
-	}
-	place .streamline_profile_dd -in .can -x [rescale_x_skin $panel_x] -y [rescale_y_skin 182] -width [rescale_x_skin 660]
-	raise .streamline_profile_dd
-}
-
-proc streamline_close_profile_dropdown {} {
-	if {[winfo exists .streamline_profile_dd]} {
-		catch { place forget .streamline_profile_dd }
-	}
-	if {$::streamline_dropdown_open != 0} {
-		set ::streamline_dropdown_open 0
-		streamline_update_top_button_labels
-	}
-}
-
-proc streamline_toggle_profile_dropdown { {mode "espresso"} } {
-	if {[dui page current] ne "off" && [dui page current] ne "off_zoomed"} {
-		streamline_close_profile_dropdown
-		return
-	}
-	if {$::streamline_dropdown_open == 1 && $::streamline_dropdown_mode eq $mode} {
-		streamline_close_profile_dropdown
-	} else {
-		streamline_open_profile_dropdown $mode
-	}
-}
-
-proc streamline_maybe_close_dropdown_outside {x y} {
-	if {!$::streamline_dropdown_open} {
-		return
-	}
-	if {[expr {[clock milliseconds] - $::streamline_dropdown_toggle_guard}] < 250} {
-		return
-	}
-	# Ignore taps inside Button 1 (x=40..360) and Button 2 (x=380..700) so their commands toggle/switch cleanly
-	set tx1 [rescale_x_skin 34]
-	set ty1 [rescale_y_skin 5]
-	set tx2 [rescale_x_skin 706]
-	set ty2 [rescale_y_skin 215]
-	if {$x >= $tx1 && $x <= $tx2 && $y >= $ty1 && $y <= $ty2} {
-		return
-	}
-	streamline_close_profile_dropdown
-}
-
-proc refresh_favorite_profile_button_labels {} {
-
-	set profiles [ifexists ::settings(favorite_profiles)]
-	set changed 0
-
-	# First-time initialization only (if never initialized and favorite_profiles is empty)
-	if {$profiles eq "" && [ifexists ::settings(streamline_favorites_initialized)] != 1} {
-		set default_profile_buttons [list "" "default" "best_practice" "80s_Espresso" "rao_allonge" "Gentle and sweet"]
-		set streamline_history_most_common_profiles [streamline_history_most_common_profiles]
-		for {set c 0} {$c < 5} {incr c} {
-			if {$c >= [llength $streamline_history_most_common_profiles]} {
-				break
-			}
-			set default_profile_buttons [lreplace $default_profile_buttons [expr {$c + 1}] [expr {$c + 1}] [lindex $streamline_history_most_common_profiles $c]]
-		}
-
-		set profiles [dict create]
-		for {set x 1} {$x <= 5} {incr x} {
-			set t [lindex $default_profile_buttons $x]
-			set b [profile_title $t]
-			if {$b eq ""} { set b $t }
-			dict set profiles $x name $t
-			dict set profiles $x title $b
-		}
-		dict set profiles selected number 1
-		set ::settings(streamline_favorites_initialized) 1
-		set changed 1
-	} else {
-		if {[ifexists ::settings(streamline_favorites_initialized)] != 1} {
-			set ::settings(streamline_favorites_initialized) 1
-			set changed 1
-		}
-		# Normalize/compact legacy slots (drop empty " " placeholders & duplicates)
-		set compacted [streamline_compact_favorites $profiles]
-		if {$compacted ne $profiles} {
-			set profiles $compacted
-			set changed 1
-		}
-	}
-
-	set is_cleaning [streamline_is_cleaning_profile_active]
-	set cur_file [ifexists ::settings(profile_filename)]
-	set cur_title_raw [ifexists ::settings(profile_title)]
-	set cur_title_tail [file tail $cur_title_raw]
-
-	# Keep selected number & per-category last-used slots synced when user loads a pinned profile manually
-	set matched_slot ""
-	foreach slot [streamline_get_pinned_slots $profiles] {
-		set snm ""
-		set stt ""
-		catch { set snm [dict get $profiles $slot name] }
-		catch { set stt [dict get $profiles $slot title] }
-		if {($cur_file ne "" && $snm eq $cur_file) || ($cur_title_tail ne "" && [file tail $stt] eq $cur_title_tail)} {
-			set matched_slot $slot
-			break
-		}
-	}
-	if {$matched_slot ne ""} {
-		if {$is_cleaning} {
-			set ::streamline_last_clean_slot $matched_slot
-		} else {
-			set ::streamline_last_espresso_slot $matched_slot
-		}
-		set prev_sel ""
-		catch { set prev_sel [dict get $profiles selected number] }
-		if {$prev_sel ne $matched_slot} {
-			dict set profiles selected number $matched_slot
-			set changed 1
-		}
-	}
-
-	if {$changed == 1} {
-		set ::settings(favorite_profiles) $profiles
-		save_settings
-	}
-
-	set pinned_slots [streamline_get_pinned_slots $profiles]
-	set pinned_count [llength $pinned_slots]
-	set ::streamline_settings_pin_label "+ [translate {Pin Favorite}] ($pinned_count)"
-
-	# Maintain legacy label array for compatibility
-	foreach slot $pinned_slots {
-		catch { set ::streamline_favorite_profile_buttons(label_$slot) [file tail [dict get $profiles $slot title]] }
-	}
-
-	# Update both top button labels and active highlights
-	streamline_update_top_button_labels
-
-	if {$is_cleaning} {
-		streamline_style_top_button "profile_dropdown_btn" $::profile_button_background_color $::profile_button_not_selected_color $::profile_button_outline_color
+	if {$is_clean_active} {
 		streamline_style_top_button "cleaning_profile_btn" $::profile_button_background_selected_color $::profile_button_button_selected_color $::profile_button_background_selected_color
 	} else {
-		streamline_style_top_button "profile_dropdown_btn" $::profile_button_background_selected_color $::profile_button_button_selected_color $::profile_button_background_selected_color
 		streamline_style_top_button "cleaning_profile_btn" $::profile_button_background_color $::profile_button_not_selected_color $::profile_button_outline_color
 	}
+}
 
-	streamline_refresh_dropdown_items
+proc refresh_profile_bar { {rescan 1} {sync_to_active 0} } {
+	if {$rescan == 1 || ([llength $::streamline_brew_profiles] == 0 && [llength $::streamline_clean_profiles] == 0)} {
+		streamline_scan_visible_profiles
+	}
+
+	set pinned_count [llength [streamline_get_pinned_filenames]]
+	set ::streamline_settings_pin_label "+ [translate {Pin Favorite}] ($pinned_count)"
+
+	set brew_count [llength $::streamline_brew_profiles]
+	set page_size $::streamline_brew_page_size
+	if {$brew_count == 0} {
+		set ::streamline_brew_total_pages 1
+	} else {
+		set ::streamline_brew_total_pages [expr {int(($brew_count + $page_size - 1) / $page_size)}]
+	}
+
+	if {$sync_to_active == 1} {
+		streamline_sync_page_to_active_brew
+	}
+
+	if {$::streamline_brew_page < 0} {
+		set ::streamline_brew_page 0
+	}
+	if {$::streamline_brew_page >= $::streamline_brew_total_pages} {
+		set ::streamline_brew_page [expr {$::streamline_brew_total_pages - 1}]
+	}
+
+	set cur_file [ifexists ::settings(profile_filename)]
+	set cur_tail [file tail [ifexists ::settings(profile_title)]]
+	set is_clean_active [streamline_is_cleaning_profile_active]
+
+	if {$is_clean_active && $cur_file ne ""} {
+		foreach entry $::streamline_clean_profiles {
+			if {[lindex $entry 0] eq $cur_file} {
+				set ::streamline_last_clean_file $cur_file
+				break
+			}
+		}
+	}
+
+	# Populate the paged rounded buttons (pinned favourites first with ★, then others)
+	set start_offset [expr {$::streamline_brew_page * $page_size}]
+	for {set s 1} {$s <= $page_size} {incr s} {
+		set idx [expr {$start_offset + $s - 1}]
+		if {$idx < $brew_count} {
+			lassign [lindex $::streamline_brew_profiles $idx] fn disp raw is_pin rank
+			set ::streamline_brew_slot_file($s) $fn
+			if {$is_pin && $::streamline_pinned_prefix ne ""} {
+				set ::streamline_brew_slot_label($s) "${::streamline_pinned_prefix}${disp}"
+			} else {
+				set ::streamline_brew_slot_label($s) $disp
+			}
+
+			if {!$is_clean_active && (($cur_file ne "" && $fn eq $cur_file) || ($cur_tail ne "" && $disp eq $cur_tail))} {
+				streamline_style_top_button "brew_slot_${s}_btn" $::profile_button_background_selected_color $::profile_button_button_selected_color $::profile_button_background_selected_color
+			} else {
+				streamline_style_top_button "brew_slot_${s}_btn" $::profile_button_background_color $::profile_button_not_selected_color $::profile_button_outline_color
+			}
+		} else {
+			# Unused trailing slot on the last page: blend cleanly into top bar background
+			set ::streamline_brew_slot_file($s) ""
+			set ::streamline_brew_slot_label($s) ""
+			streamline_style_top_button "brew_slot_${s}_btn" $::box_color $::box_color $::box_color
+		}
+	}
+
+	# Show or hide pager arrows + page indicator cleanly based on total pages
+	if {$::streamline_brew_total_pages > 1} {
+		set ::streamline_brew_prev_label "◀"
+		set ::streamline_brew_next_label "▶"
+		set ::streamline_brew_page_indicator_text "[expr {$::streamline_brew_page + 1}] / $::streamline_brew_total_pages"
+		streamline_style_top_button "brew_page_prev_btn" $::profile_button_background_color $::profile_button_not_selected_color $::profile_button_outline_color
+		streamline_style_top_button "brew_page_next_btn" $::profile_button_background_color $::profile_button_not_selected_color $::profile_button_outline_color
+	} else {
+		set ::streamline_brew_prev_label ""
+		set ::streamline_brew_next_label ""
+		set ::streamline_brew_page_indicator_text ""
+		streamline_style_top_button "brew_page_prev_btn" $::box_color $::box_color $::box_color
+		streamline_style_top_button "brew_page_next_btn" $::box_color $::box_color $::box_color
+	}
+
+	# Update Clean button & dropdown (if enabled)
+	if {$::streamline_separate_clean_button == 1} {
+		streamline_update_clean_button_appearance
+		if {[llength $::streamline_clean_profiles] <= 1 && $::streamline_clean_dd_open == 1} {
+			streamline_close_clean_dropdown
+		} else {
+			streamline_refresh_clean_dropdown_items
+		}
+	}
+}
+
+# Compatibility alias in case any external callback invokes it
+proc refresh_favorite_profile_button_labels {} {
+	refresh_profile_bar 1 1
 }
 
 
 ####
-# Top bar: Brew Favorites Dropdown + Clean/Flush/Test Button (Stock Streamline button dimensions)
+# Top bar: Paged Rounded Profile Strip (Pinned Favourites First, Then Others) + Optional Separate Clean Button
 
-# font to use
-dui aspect set -theme streamline -type dbutton label_font Inter-Bold13
-
-# rounded rectangle radius
-dui aspect set -theme streamline -type dbutton radius 45
-
-# rounded rectangle line width
-dui aspect set -theme streamline -type dbutton width 2
-
-# width of the text, to enable auto-wrapping (stock Streamline width)
-dui aspect set -theme streamline -type dbutton_label width 300
-
-# button shape
-dui aspect set -theme streamline -type dbutton shape round_outline
-
-# label position
-dui aspect set -theme streamline -type dbutton label_pos ".50 .50"
-
-# font color
-dui aspect set -theme streamline -type dbutton label_fill $::profile_button_button_color
-
-set first_button_start 40
-set profile_button_width 320
-set profile_button_gap 20
 set profile_button_top 45
 set profile_button_bottom 175
 set preset_tamp_pad {6 40 6 40}
 
-# Button 1: Brew Favorites Dropdown toggle (exact stock Streamline button size: x = 40..360, y = 45..175)
-dui add dbutton $::all_pages \
-	[expr {$first_button_start}] \
-	$profile_button_top \
-	[expr {$first_button_start + $profile_button_width}] \
-	$profile_button_bottom \
-	-tags profile_dropdown_btn \
-	-labelvariable {$::streamline_profile_dropdown_label} \
-	-command { say [translate {Profiles}] $::settings(sound_button_out); streamline_toggle_profile_dropdown "espresso" } \
-	-longpress_threshold $::streamline_longpress_threshold \
-	-longpress_cmd { say [translate {Edit}] $::settings(sound_button_out); streamline_close_profile_dropdown; show_profile_editor "" "back_from_settings" } \
-	-tap_pad $preset_tamp_pad
+dui aspect set -theme streamline -type dbutton label_font Inter-Bold13
+dui aspect set -theme streamline -type dbutton width 2
+dui aspect set -theme streamline -type dbutton shape round_outline
+dui aspect set -theme streamline -type dbutton label_pos ".50 .50"
+dui aspect set -theme streamline -type dbutton label_fill $::profile_button_button_color
 
-# Button 2: Clean/Flush/Test button (exact stock size: x = 380..700, y = 45..175)
-# Shows "Cleaning/Forward Flush x5" when 0 pinned, direct button when 1 pinned, dropdown when >1 pinned
-dui add dbutton $::all_pages \
-	[expr {$first_button_start + $profile_button_width + $profile_button_gap}] \
-	$profile_button_top \
-	[expr {$first_button_start + (2*$profile_button_width) + $profile_button_gap}] \
-	$profile_button_bottom \
-	-tags cleaning_profile_btn \
-	-labelvariable {$::streamline_cleaning_btn_display_label} \
-	-command { say [translate {Clean}] $::settings(sound_button_out); streamline_cleaning_profile_click } \
-	-longpress_threshold $::streamline_longpress_threshold \
-	-longpress_cmd { streamline_cleaning_button_longpress } \
-	-tap_pad $preset_tamp_pad
+if {$::streamline_separate_clean_button == 1} {
+	# 4 Brew buttons (x=116..1380) + Prev/Next arrows + Separate Clean button (x=1500..1820)
+	set brew_btn_start 116
+	set brew_btn_width 304
+	set brew_btn_gap 16
+	set next_btn_x1 1396
+	set next_btn_x2 1466
+	set indicator_x 748
+} else {
+	# 5 All-Profile buttons (x=116..1730) + Prev/Next arrows (no Clean button)
+	set brew_btn_start 116
+	set brew_btn_width 310
+	set brew_btn_gap 16
+	set next_btn_x1 1746
+	set next_btn_x2 1816
+	set indicator_x 923
+}
 
-# Build the floating dropdown widget and bind outside-tap dismissal
-streamline_build_profile_dropdown
-if {[string first "streamline_maybe_close_dropdown_outside" [bind .can <ButtonPress-1>]] == -1} {
-	bind .can <ButtonPress-1> {+ streamline_maybe_close_dropdown_outside %x %y }
+# Pager arrow buttons (◀ and ▶)
+dui aspect set -theme streamline -type dbutton radius 32
+dui aspect set -theme streamline -type dbutton_label width 64
+
+dui add dbutton $::all_pages 30 $profile_button_top 100 $profile_button_bottom \
+	-tags brew_page_prev_btn \
+	-labelvariable {$::streamline_brew_prev_label} \
+	-command { if {$::streamline_brew_total_pages > 1} { say [translate {Previous}] $::settings(sound_button_out); streamline_brew_page_step -1 } } \
+	-tap_pad {16 40 6 40}
+
+dui add dbutton $::all_pages $next_btn_x1 $profile_button_top $next_btn_x2 $profile_button_bottom \
+	-tags brew_page_next_btn \
+	-labelvariable {$::streamline_brew_next_label} \
+	-command { if {$::streamline_brew_total_pages > 1} { say [translate {Next}] $::settings(sound_button_out); streamline_brew_page_step 1 } } \
+	-tap_pad {6 40 10 40}
+
+# Paged Rounded Profile Buttons (single tap = load, double tap = edit, long-press = pin/unpin favourite)
+dui aspect set -theme streamline -type dbutton radius 45
+dui aspect set -theme streamline -type dbutton_label width [expr {$brew_btn_width - 24}]
+
+for {set _slot 1} {$_slot <= $::streamline_brew_page_size} {incr _slot} {
+	set bx1 [expr {$brew_btn_start + (($_slot - 1) * ($brew_btn_width + $brew_btn_gap))}]
+	set bx2 [expr {$bx1 + $brew_btn_width}]
+	dui add dbutton $::all_pages $bx1 $profile_button_top $bx2 $profile_button_bottom \
+		-tags brew_slot_${_slot}_btn \
+		-labelvariable "\$::streamline_brew_slot_label($_slot)" \
+		-command [list streamline_select_brew_slot $_slot] \
+		-longpress_threshold $::streamline_longpress_threshold \
+		-longpress_cmd [list streamline_longpress_brew_slot $_slot] \
+		-tap_pad $preset_tamp_pad
+}
+
+# Subtle page indicator centered below the paged strip (shown only when >1 page)
+add_de1_variable $::all_pages $indicator_x 197 -justify center -anchor "center" -font Inter-Regular10 -fill $::dataline_label_color -width [rescale_x_skin 240] -textvariable {$::streamline_brew_page_indicator_text}
+
+if {$::streamline_separate_clean_button == 1} {
+	# Subtle vertical separator between Brew strip and Clean button
+	streamline_rectangle $::all_pages 1482 55 1484 165 $::box_line_color $::plus_minus_flash_off_color_disabled
+
+	# Separate Clean Button (exact stock width 320: x = 1500..1820, y = 45..175)
+	dui aspect set -theme streamline -type dbutton_label width 300
+	dui add dbutton $::all_pages 1500 $profile_button_top 1820 $profile_button_bottom \
+		-tags cleaning_profile_btn \
+		-labelvariable {$::streamline_cleaning_btn_display_label} \
+		-command { say [translate {Clean}] $::settings(sound_button_out); streamline_cleaning_profile_click } \
+		-longpress_threshold $::streamline_longpress_threshold \
+		-longpress_cmd { streamline_cleaning_button_longpress } \
+		-tap_pad $preset_tamp_pad
+
+	# Build floating Clean dropdown widget and bind outside-tap dismissal
+	streamline_build_clean_dropdown
+	if {[string first "streamline_maybe_close_clean_dropdown_outside" [bind .can <ButtonPress-1>]] == -1} {
+		bind .can <ButtonPress-1> {+ streamline_maybe_close_clean_dropdown_outside %x %y }
+	}
+} else {
+	dui aspect set -theme streamline -type dbutton_label width 300
 }
 
 
@@ -3422,8 +3483,8 @@ set right_buttons_start 2530
 set right_buttons_width 200
 set right_buttons_separation 20
 
-dui add dbutton $::all_pages [expr {$right_buttons_start - (2*$right_buttons_width) - (2*$right_buttons_separation)}] 66 [expr {$right_buttons_start - $right_buttons_width - $right_buttons_separation}] 155 -tags settings_btn -label [translate "Settings"]  -command { streamline_close_profile_dropdown; say [translate {settings}] $::settings(sound_button_out); show_profile_editor "" "back_from_settings" } -tap_pad {6 50 6 50}
-dui add dbutton $::all_pages [expr {$right_buttons_start - $right_buttons_width}] 66 $right_buttons_start 155 -tags sleep_btn -label [translate "Sleep"]  -command { streamline_close_profile_dropdown; say [translate {sleep}] $::settings(sound_button_out); start_sleep } -longpress_cmd { say [translate {Exit}] $::settings(sound_button_out); streamline_app_exit_button }  -tap_pad {6 50 24 50}
+dui add dbutton $::all_pages [expr {$right_buttons_start - (2*$right_buttons_width) - (2*$right_buttons_separation)}] 66 [expr {$right_buttons_start - $right_buttons_width - $right_buttons_separation}] 155 -tags settings_btn -label [translate "Settings"]  -command { streamline_close_clean_dropdown; say [translate {settings}] $::settings(sound_button_out); show_profile_editor "" "back_from_settings" } -tap_pad {6 50 6 50}
+dui add dbutton $::all_pages [expr {$right_buttons_start - $right_buttons_width}] 66 $right_buttons_start 155 -tags sleep_btn -label [translate "Sleep"]  -command { streamline_close_clean_dropdown; say [translate {sleep}] $::settings(sound_button_out); start_sleep } -longpress_cmd { say [translate {Exit}] $::settings(sound_button_out); streamline_app_exit_button }  -tap_pad {6 50 24 50}
 #-longpress_threshold $::streamline_longpress_threshold 
 #
 
@@ -3448,7 +3509,7 @@ set dyebtns ""
 if { [plugins enabled DYE] } {
 	# not yet available
 	# plugins disable DYE
-	dui add dbutton $::all_pages [expr {$right_buttons_start - (3*$right_buttons_width) - (3*$right_buttons_separation)}] 66 [expr {$right_buttons_start - (2*$right_buttons_width) - (3*$right_buttons_separation)}] 155 -tags dye_btn -label [translate "DYE"]  -command { streamline_close_profile_dropdown; show_DYE_page } -longpress_cmd { streamline_close_profile_dropdown; DYE_longpress } -tap_pad {6 50 6 50} -tap_pad {6 50 6 50}
+	dui add dbutton $::all_pages [expr {$right_buttons_start - (3*$right_buttons_width) - (3*$right_buttons_separation)}] 66 [expr {$right_buttons_start - (2*$right_buttons_width) - (3*$right_buttons_separation)}] 155 -tags dye_btn -label [translate "DYE"]  -command { streamline_close_clean_dropdown; show_DYE_page } -longpress_cmd { streamline_close_clean_dropdown; DYE_longpress } -tap_pad {6 50 6 50} -tap_pad {6 50 6 50}
 }
 
 proc show_DYE_page {} {
@@ -3476,7 +3537,7 @@ proc DYE_longpress {} {
 # font color
 #dui aspect set -theme streamline -type dbutton label_fill "3c5782"
 
-refresh_favorite_profile_button_labels
+refresh_profile_bar 1 1
 
 ############################################################################################################################################################################################################
 
@@ -3566,56 +3627,40 @@ proc save_profile_and_update_de1 { {do_de1_update 1} } {
 
 	copy_settings_from_streamline_to_profile
 
-	# if the currently loaded profile is not a pinned favorite, don't save it automatically
-	set profiles [ifexists ::settings(favorite_profiles)]
-	set slot ""
-	set selected_filename ""
-	set selected_title ""
-	catch { set slot [dict get $profiles selected number] }
-	if {$slot ne ""} {
-		catch { set selected_filename [dict get $profiles $slot name] }
-		catch { set selected_title [dict get $profiles $slot title] }
-	}
-	if {$selected_filename eq "" || $::settings(profile_filename) != $selected_filename} {
-		msg -ERROR "STREAMLINE: current profile is not from a pinned favorite, so not saving changes to disk, $selected_filename vs $::settings(profile_filename) / $selected_title vs $::settings(profile_title) "
-		save_settings_to_de1
-		return
-	}
-
-	msg "STREAMLINE: saving profile changes to disk"
-
 	if {$::settings(steam_timeout) == 0} {
 		set ::settings(steam_disabled) 1
 	} else {
 		set ::settings(steam_disabled) 0
 	}
 
+	# Avoid overwriting read-only built-in stock profiles or cleaning profiles on disk;
+	# still push live adjustments to the DE1.
+	set ro_flag [ifexists ::settings(read_only)]
+	if {$ro_flag == 1 || $ro_flag == 2 || [streamline_is_cleaning_profile_active]} {
+		if {$do_de1_update == 1} {
+			save_settings_to_de1
+		}
+		return
+	}
+
+	msg "STREAMLINE: saving profile changes to disk"
+
 	set current_title [ifexists ::settings(profile_title)]
 	set ::settings(original_profile_title) $current_title
 	save_profile 0
-	
+
 	set new_title [ifexists ::settings(profile_title)]
 	if {$current_title != $new_title} {
-
-		####
-		# update the profiles buttons if the title has changed
-		set profiles [ifexists ::settings(favorite_profiles)]
-
-		set slot [dict get $profiles selected number]	
-
-		dict set profiles $slot name $::settings(profile_filename)
-		dict set profiles $slot title $::settings(profile_title)
-
-		set ::settings(favorite_profiles) $profiles
-		set var "label_$slot"
-		set ::streamline_favorite_profile_buttons($var) $::settings(profile_title)
-		refresh_favorite_profile_button_labels
-		####
-
-
+		set slot [streamline_find_pinned_slot_for_profile $::settings(profile_filename) $current_title]
+		if {$slot ne ""} {
+			set profiles [ifexists ::settings(favorite_profiles)]
+			dict set profiles $slot name $::settings(profile_filename)
+			dict set profiles $slot title $new_title
+			set ::settings(favorite_profiles) $profiles
+			save_settings
+		}
+		refresh_profile_bar 1 1
 	}
-
-	#puts "ERROR save_profile_and_update_de1 '$new_title' '$::settings(profile_filename)'"
 
 	if {$do_de1_update == 1} {
 		save_settings_to_de1
@@ -3876,27 +3921,16 @@ proc streamline_steam_btn { args } {
 }
 
 ############################################################################################################################################################################################################
-# Profile QuickSettings
+# Profile QuickSettings: Dynamic Pin / Unpin Favourites on Presets Screen (Unlimited)
 
-# font to use
 dui aspect set -theme streamline -type dbutton label_font "Helv_10_bold"
-
-# label position
-dui aspect set -theme streamline -type dbutton label_pos ".50 .5" 
-
-# font color
+dui aspect set -theme streamline -type dbutton label_pos ".50 .5"
 dui aspect set -theme streamline -type dbutton label_fill "#fffeff"
-
-# rounded rectangle color 
 dui aspect set -theme streamline -type dbutton width 0
 dui aspect set -theme streamline -type dbutton outline "#3e5682"
-
-# inside button color
 dui aspect set -theme streamline -type dbutton fill "#3e5682"
-
 dui aspect set -theme streamline -type dbutton radius 40
 
-# Dynamic Favorites controls on the Presets screen (replaces fixed 1-5 buttons so unlimited profiles can be pinned)
 dui aspect set -theme streamline -type dbutton_label width 360
 dui add dbutton "settings_1" 50 1452 430 1580 -tags settings_pin_fav_btn -labelvariable {$::streamline_settings_pin_label} -command { streamline_pin_current_profile }
 
@@ -3905,32 +3939,7 @@ dui aspect set -theme streamline -type dbutton outline "#707485"
 dui aspect set -theme streamline -type dbutton_label width 220
 dui add dbutton "settings_1" 450 1452 680 1580 -tags settings_unpin_fav_btn -label [translate "Unpin"] -command { streamline_unpin_current_profile }
 
-# Restore width for subsequent buttons
 dui aspect set -theme streamline -type dbutton_label width 300
-
-proc streamline_profile_edit { slot } {
-
-	if {[dui page current] != "off" && [dui page current] != "off_zoomed"} {
-		return ""
-	}
-
-	set profiles [ifexists ::settings(favorite_profiles)]
-	set name [dict get $profiles $slot name]
-	if {$name == ""} {
-		msg -ERROR "streamline_profile_edit: attempted to profile edit an empty button"
-		return
-	}
-
-	#dict set profiles $slot name $::settings(profile_filename)
-	#streamline_profile_select $slot
-
-	set profile_type [::profile::fix_profile_type [ifexists ::settings(settings_profile_type)]]
-
-	#show_settings $profile_type
-	show_profile_editor "" "back_from_settings"
-	#fill_advanced_profile_steps_listbox
-
-}
 
 proc is_this_a_double_tap {context} {
 
@@ -3945,56 +3954,13 @@ proc is_this_a_double_tap {context} {
 	return $is_double_tap
 }
 
-proc store_profile_choice_to_profile_preset_button {} {
-	#if {$::streamline_double_tap_empty_preset_button_previous_profile_filename != $::settings(profile_filename)} {
-	#}
-	save_favorite_profile $::streamline_double_tap_empty_preset_button_slot
-}
-
-proc streamline_profile_select { slot {from_dropdown 0} } {
-
-	if {[dui page current] != "off" && [dui page current] != "off_zoomed"} {
-		return ""
-	}
-
-	if {$from_dropdown == 0 && [is_this_a_double_tap "streamline_profile_select $slot"] == 1} {
-		puts "ERROR DOUBLE TAP"
-		say [translate {Edit}] $::settings(sound_button_out)
-		streamline_profile_edit $slot
-		return ""
-	}
-
-	set profiles [ifexists ::settings(favorite_profiles)]
-	set selected_profile ""
-	catch { set selected_profile [dict get $profiles $slot name] }
-	if {$selected_profile == ""} {
-		return
-	}
-
-	set result [select_profile $selected_profile]
-	if {$result == "-1"} {
-		# slot points to a deleted profile
-		popup [translate "Profile file missing"]
-		return
-	}
-
-	copy_settings_from_profile_to_streamline
-
-	dict set profiles selected number $slot
-	set ::settings(favorite_profiles) $profiles
-
-	refresh_favorite_profile_button_labels
-}
-
-proc save_favorite_profile { slot } {
+proc save_favorite_profile { {slot ""} } {
 	streamline_pin_current_profile
 }
 
-
-proc clear_favorite_profile { slot } {
-	streamline_unpin_slot $slot
+proc clear_favorite_profile { {slot ""} } {
+	streamline_unpin_current_profile
 }
-
 
 ############################################################################################################################################################################################################
 
@@ -5028,8 +4994,8 @@ proc streamline_graph_smarts {widget {which ""} } {
 
 	bind $widget [platform_button_press] { 
 
-		if {[info exists ::streamline_dropdown_open] && $::streamline_dropdown_open == 1} {
-			streamline_close_profile_dropdown
+		if {[info exists ::streamline_clean_dd_open] && $::streamline_clean_dd_open == 1} {
+			streamline_close_clean_dropdown
 			return
 		}
 
